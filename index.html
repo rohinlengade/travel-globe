@@ -31,18 +31,22 @@
 <div class="hint" id="hint"></div>
 
 <div class="search glass hidden" id="search">
-  <input id="q" type="search" placeholder="Search a country or US state…" autocomplete="off" spellcheck="false">
+  <input id="q" type="search" placeholder="Search a country, US state or city…" autocomplete="off" spellcheck="false">
   <div class="results" id="results"></div>
+  <div class="credit">City data <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a> · CC BY 4.0</div>
 </div>
 
 <div class="tooltip glass hidden" id="tooltip"></div>
 
 <div class="popover hidden" id="pop" role="dialog">
-  <span class="t" id="popName"></span>
+  <img class="cover hidden" id="popCover" alt=""><span class="t" id="popName"></span>
   <button class="o" data-set="visited"><i class="dot v"></i>Visited</button>
   <button class="o" data-set="upcoming"><i class="dot u"></i>Upcoming</button>
-  <button class="o" data-set="clear">Clear</button>
-  <button class="o edit-cta" id="popEdit">✎ Edit</button>
+  <button class="o" data-set="clear" id="popClear">Clear</button>
+  <button class="o ed" id="popCity" title="Add a city here">＋ City</button>
+  <button class="o ed" id="popPhotos" title="Photos">▣ Photos</button>
+  <button class="o vw" id="popGallery"></button>
+  <button class="o vw edit-cta" id="popEdit">✎ Edit</button>
 </div>
 
 <div class="lists glass hidden" id="lists"></div>
@@ -50,29 +54,48 @@
 <footer class="bar glass">
   <div class="s"><b id="sCountries">0<small>/195</small></b><span>Countries</span></div>
   <div class="s"><b id="sStates">0<small>/50</small></b><span>US states</span></div>
+  <div class="s"><b id="sCities">0</b><span>Cities</span></div>
   <div class="s"><b id="sUpcoming">0</b><span>Upcoming</span></div>
-  <div class="s"><b id="sPct">0<small>%</small></b><span>Of the world</span></div>
+  <div class="s"><b id="sPct">0<small>%</small></b><span>Of world</span></div>
   <div class="next"><div class="h">Next trips <button id="listsBtn" class="link">All lists ›</button></div><div class="chips" id="chips"></div></div>
 </footer>
 
 <div class="modal hidden" id="modal">
   <div class="sheet glass">
-    <h3>Export places.json</h3>
-    <p>Your edits live in this browser only. To publish them, replace <code>places.json</code> in the repo with this file and push.</p>
+    <h3>Export</h3>
+    <p>Your edits and photos live in this browser only. To publish, download the .zip, unzip it into the repo (replacing <code>places.json</code> and the <code>photos/</code> folder) and push. The repo is public, so published photos are public.</p>
     <textarea id="json" readonly spellcheck="false"></textarea>
     <div class="row">
-      <button class="btn primary" id="dl">Download</button>
-      <button class="btn" id="copy">Copy</button>
+      <button class="btn primary" id="dl">Download .zip</button>
+      <button class="btn" id="copy">Copy places.json</button>
       <span class="grow"></span>
       <button class="btn ghost" id="discard">Discard local edits</button>
       <button class="btn ghost" id="close">Close</button>
     </div>
   </div>
 </div>
+<div class="modal hidden" id="photosModal">
+  <div class="sheet glass wide">
+    <h3><span id="phTitle"></span> <em>photos</em></h3>
+    <p>Up to 5 of the most memorable. The first one is the cover. Photos are resized in your browser and kept here until you export.</p>
+    <div class="pgrid" id="pgrid"></div>
+    <label class="drop" id="drop"><input type="file" id="file" accept="image/*" multiple hidden><span id="dropTxt">Drop images here or click to choose</span></label>
+    <div class="row"><span class="grow"></span><button class="btn primary" id="phDone">Done</button></div>
+  </div>
+</div>
+<div class="lightbox hidden" id="lb">
+  <button class="lb-x" id="lbX" aria-label="Close">✕</button>
+  <button class="lb-nav prev" id="lbPrev" aria-label="Previous">‹</button>
+  <figure><img id="lbImg" alt=""><figcaption id="lbCap"></figcaption></figure>
+  <button class="lb-nav next" id="lbNext" aria-label="Next">›</button>
+  <div class="lb-meta"><span id="lbName"></span><span id="lbCount"></span></div>
+  <div class="lb-strip" id="lbStrip"></div>
+</div>
 <div class="toast hidden" id="toast"></div>
 
 <script src="vendor/d3.min.js"></script>
 <script src="vendor/topojson-client.min.js"></script>
+<script src="vendor/jszip.min.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

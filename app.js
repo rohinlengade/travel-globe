@@ -1,9 +1,12 @@
-/* Travel Globe — static, no build step. d3 orthographic globe on canvas. */
+/* Travel Globe — static, no build step. d3 orthographic globe on canvas.
+   Places: countries, US states, optional cities, up to 5 photos per place. */
 (() => {
 'use strict';
-const COLORS = { visited:'#5eead4', upcoming:'#f5b84b', land:'#262c3a', border:'#0a0e18', stateBorder:'rgba(10,14,24,.9)' };
+const COLORS = { visited:'#5eead4', upcoming:'#f5b84b', land:'#262c3a', border:'#0a0e18' };
+const RGB = { visited:'94,234,212', upcoming:'245,184,75', pending:'255,255,255' };
 const STORE_KEY = 'travelglobe.places.v1';
-const WORLD_COUNT = 195;
+const WORLD_COUNT = 195, MAX_PHOTOS = 5, MAX_EDGE = 1600, JPEG_Q = 0.82;
+const RANK = { upcoming: 1, visited: 2 };
 const $ = s => document.querySelector(s);
 const canvas = $('#globe'), ctx = canvas.getContext('2d');
 const starsCv = $('#stars');
@@ -14,15 +17,33 @@ const proj = d3.geoOrthographic().clipAngle(90).precision(0.4);
 const path = d3.geoPath(proj, ctx);
 const graticule = d3.geoGraticule10();
 
-let features = [];            // selectable: {id,name,kind,geo,bbox,anchor}
-let byId = new Map();
-let hiLand, loLand, hiBorders, loBorders, stateBorders, usOutline;
-let status = new Map();       // id -> 'visited' | 'upcoming'
+let features = [], byId = new Map();
+let hiLand, loLand, hiBorders, loBorders, stateBorders;
+let status = new Map();       // feature id -> 'visited' | 'upcoming'
+let cities = new Map();       // city key -> {key,name,region,country,lat,lon,status}
+let photos = new Map();       // place key -> [{id?|src?, caption, url}]
 let published = null;
 let filter = 'all', editing = false;
-let hover = null, selected = null, popAnchor = null;
-let dirty = true, interacting = false, anim = null, lastInteract = 0, hiCost = 0;
+let hover = null;             // place
+let selected = null;          // place
+let dirty = true, interacting = false, anim = null, animDone = null, lastInteract = 0, hiCost = 0;
 const isPhone = () => W < 860;
+
+// ---------- places ----------
+// place = {type:'region', f, key, name}  |  {type:'city', c, key, name, pending}
+const regionKey = f => (f.kind === 'state' ? 'state:' : 'country:') + f.name;
+const cityKey = c => 'city:' + [c.name, c.region, c.country].filter(Boolean).join(', ');
+const regionPlace = f => ({ type: 'region', f, key: regionKey(f), name: f.name });
+const cityPlace = c => ({ type: 'city', c, key: c.key || cityKey(c), name: c.name, pending: !cities.has(c.key || cityKey(c)) });
+const placeStatus = p => p.type === 'region' ? status.get(p.f.id) : (cities.get(p.key)?.status);
+const placeAnchor = p => p.type === 'region' ? p.f.anchor : [p.c.lon, p.c.lat];
+const subLabel = p => p.type === 'city' ? [p.c.region, p.c.country].filter(Boolean).join(', ') : (p.f.kind === 'state' ? 'US state' : '');
+const sameKey = (a, b) => a && b && a.key === b.key;
+function regionOfCity(c) {
+  if (c.country === 'United States') return features.find(f => f.kind === 'state' && f.name === c.region) || null;
+  return features.find(f => f.kind === 'country' && f.name === c.country) || null;
+}
+const citiesIn = f => [...cities.values()].filter(c => regionOfCity(c) === f);
 
 // ---------- data ----------
 async function load() {
@@ -38,16 +59,17 @@ async function load() {
   hiBorders = topojson.mesh(world, world.objects.countries, (a, b) => a !== b);
   loBorders = topojson.mesh(worldLo, worldLo.objects.countries, (a, b) => a !== b);
   stateBorders = topojson.mesh(us, us.objects.states, (a, b) => a !== b);
-  const states = topojson.feature(us, us.objects.states).features;
-  for (const f of countries) {
-    if (f.properties.name === 'United States') { usOutline = f; continue; }
-    add(f, 'country');
-  }
-  for (const f of states) add(f, 'state');
-  published = normalize(pub);
+  for (const f of countries) if (f.properties.name !== 'United States') add(f, 'country');
+  for (const f of topojson.feature(us, us.objects.states).features) add(f, 'state');
+  published = canon(normalize(pub));
   let local = null;
   try { local = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { local = null; }
-  applyPlaces(local && local.places ? normalize(local.places) : published);
+  if (local && local.places) {
+    const lp = canon(normalize(local.places, true));
+    await applyPlaces(lp);
+    if (!isDirty()) { localStorage.removeItem(STORE_KEY); await applyPlaces(published); }
+  } else await applyPlaces(published);
+  gcPhotos();
 }
 function add(f, kind) {
   const name = f.properties.name;
@@ -63,46 +85,120 @@ function anchorOf(f) {
   }
   return d3.geoCentroid(best);
 }
-function normalize(p) {
+// places.json schema (all keys optional; v1 files with only visited/upcoming still work)
+function normalize(p, allowLocal = false) {
   const g = (a, b) => Array.isArray(p?.[a]?.[b]) ? p[a][b].filter(x => typeof x === 'string') : [];
-  return { visited: { countries: g('visited','countries'), us_states: g('visited','us_states') },
-           upcoming: { countries: g('upcoming','countries'), us_states: g('upcoming','us_states') } };
+  const out = { visited: { countries: g('visited','countries'), us_states: g('visited','us_states') },
+                upcoming: { countries: g('upcoming','countries'), us_states: g('upcoming','us_states') },
+                cities: [], photos: {} };
+  for (const c of Array.isArray(p?.cities) ? p.cities : []) {
+    if (!c || typeof c.name !== 'string' || !isFinite(+c.lat) || !isFinite(+c.lon)) continue;
+    out.cities.push({ name: c.name, region: String(c.region || c.state || ''), country: String(c.country || ''),
+      lat: +(+c.lat).toFixed(4), lon: +(+c.lon).toFixed(4), status: c.status === 'upcoming' ? 'upcoming' : 'visited' });
+  }
+  if (p?.photos && typeof p.photos === 'object') for (const [k, arr] of Object.entries(p.photos)) {
+    if (!Array.isArray(arr)) continue;
+    const items = arr.filter(x => x && (typeof x.src === 'string' || (allowLocal && typeof x.id === 'string')))
+      .slice(0, MAX_PHOTOS).map(x => {
+        const o = { caption: typeof x.caption === 'string' ? x.caption : '' };
+        if (allowLocal && x.id) o.id = x.id; else o.src = x.src;
+        return o;
+      });
+    if (items.length) out.photos[k] = items;
+  }
+  return out;
 }
-function lookup(name, kind) {
-  const n = name.trim().toLowerCase();
-  return features.find(f => f.kind === kind && f.name.toLowerCase() === n);
+function canon(p) {
+  const c = JSON.parse(JSON.stringify(p));
+  for (const st of ['visited','upcoming']) for (const k of ['countries','us_states']) c[st][k] = [...new Set(c[st][k])].sort((a, b) => a.localeCompare(b));
+  c.cities.sort((a, b) => (a.country + a.region + a.name).localeCompare(b.country + b.region + b.name));
+  c.photos = Object.fromEntries(Object.keys(c.photos).sort().map(k => [k, c.photos[k]]));
+  return c;
 }
-function applyPlaces(p) {
-  status = new Map();
+const lookup = (name, kind) => { const n = name.trim().toLowerCase(); return features.find(f => f.kind === kind && f.name.toLowerCase() === n); };
+async function applyPlaces(p) {
+  status = new Map(); cities = new Map();
+  for (const ph of photos.values()) for (const x of ph) if (x.id && x.url) URL.revokeObjectURL(x.url);
+  photos = new Map();
   const unknown = [];
-  for (const st of ['visited', 'upcoming']) {
-    for (const [key, kind] of [['countries','country'], ['us_states','state']]) {
-      for (const name of p[st][key]) {
-        const f = lookup(name, kind);
-        if (f) status.set(f.id, st); else unknown.push(name);
-      }
+  for (const st of ['visited', 'upcoming']) for (const [key, kind] of [['countries','country'], ['us_states','state']])
+    for (const name of p[st][key]) { const f = lookup(name, kind); if (f) status.set(f.id, st); else unknown.push(name); }
+  for (const c of p.cities) { const o = { ...c }; o.key = cityKey(o); cities.set(o.key, o); }
+  for (const [k, arr] of Object.entries(p.photos)) {
+    const items = [];
+    for (const x of arr) {
+      if (x.src) items.push({ src: x.src, caption: x.caption, url: x.src });
+      else { const blob = await idb.get(x.id).catch(() => null); if (blob) items.push({ id: x.id, caption: x.caption, url: URL.createObjectURL(blob) }); }
     }
+    if (items.length) photos.set(k, items);
   }
   if (unknown.length) { console.warn('places.json: unknown names', unknown); toast('Unknown in places.json: ' + unknown.join(', ')); }
   refresh();
 }
-function serialize() {
-  const out = { visited:{countries:[],us_states:[]}, upcoming:{countries:[],us_states:[]} };
+const slug = k => k.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const photoSrc = (key, x) => x.src || `photos/${slug(key)}/${x.id}.jpg`;
+function serialize(local = false) {
+  const out = { visited:{countries:[],us_states:[]}, upcoming:{countries:[],us_states:[]}, cities: [], photos: {} };
   for (const [id, st] of status) { const f = byId.get(id); out[st][f.kind === 'state' ? 'us_states' : 'countries'].push(f.name); }
-  for (const st of ['visited','upcoming']) for (const k of ['countries','us_states']) out[st][k].sort((a, b) => a.localeCompare(b));
-  return out;
+  for (const c of cities.values()) out.cities.push({ name: c.name, region: c.region, country: c.country, lat: c.lat, lon: c.lon, status: c.status });
+  for (const [k, arr] of photos) if (arr.length) out.photos[k] = arr.map(x => local && x.id ? { id: x.id, caption: x.caption } : { src: photoSrc(k, x), caption: x.caption });
+  return canon(out);
 }
 const pretty = o => JSON.stringify(o, null, 2) + '\n';
-function isDirty() { return published && pretty(serialize()) !== pretty(sortP(published)); }
-function sortP(p) { const c = JSON.parse(JSON.stringify(p)); for (const st of ['visited','upcoming']) for (const k of ['countries','us_states']) c[st][k] = [...new Set(c[st][k])].sort((a, b) => a.localeCompare(b)); return c; }
+const isDirty = () => published && pretty(serialize()) !== pretty(published);
 function save() {
-  if (isDirty()) localStorage.setItem(STORE_KEY, JSON.stringify({ places: serialize(), savedAt: new Date().toISOString() }));
+  if (isDirty()) localStorage.setItem(STORE_KEY, JSON.stringify({ places: serialize(true), savedAt: new Date().toISOString() }));
   else localStorage.removeItem(STORE_KEY);
 }
-function setStatus(f, st) {
+function changed() { save(); refresh(); updatePop(); }
+
+function setRegionStatus(f, st) {
   if (st === 'clear') status.delete(f.id); else { status.delete(f.id); status.set(f.id, st); }
-  save(); refresh(); updatePop();
 }
+function promoteRegion(c) { // a city marks its region too, never downgrading
+  const f = regionOfCity(c); if (!f) return;
+  const cur = status.get(f.id);
+  if (!cur || RANK[c.status] > RANK[cur]) setRegionStatus(f, c.status);
+}
+function setStatus(p, st) {
+  if (p.type === 'region') setRegionStatus(p.f, st);
+  else {
+    if (st === 'clear') { cities.delete(p.key); p.pending = true; }
+    else {
+      const c = cities.get(p.key) || { ...p.c, key: p.key };
+      c.status = st; cities.set(p.key, c); p.c = c; p.pending = false; promoteRegion(c);
+    }
+  }
+  changed();
+}
+
+// ---------- IndexedDB for local photos ----------
+const idb = (() => {
+  let dbp;
+  const db = () => dbp || (dbp = new Promise((res, rej) => {
+    const r = indexedDB.open('travelglobe', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('photos');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const tx = async (mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction('photos', mode); const q = fn(t.objectStore('photos')); t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error); }); };
+  return { put: (k, v) => tx('readwrite', s => s.put(v, k)), get: k => tx('readonly', s => s.get(k)), del: k => tx('readwrite', s => s.delete(k)), keys: () => tx('readonly', s => s.getAllKeys()) };
+})();
+async function gcPhotos() {
+  try {
+    const used = new Set(); for (const arr of photos.values()) for (const x of arr) if (x.id) used.add(x.id);
+    for (const k of await idb.keys()) if (!used.has(k)) await idb.del(k);
+  } catch (e) { /* private mode etc. */ }
+}
+
+// ---------- cities dataset (lazy) ----------
+let cityData = null, cityLoading = null;
+function loadCities() {
+  if (cityData) return Promise.resolve(cityData);
+  return cityLoading || (cityLoading = fetch('data/cities.json').then(r => r.json()).then(d => {
+    d.n = d.d.map(r => norm(r[0])); cityData = d; return d;
+  }).catch(e => { cityLoading = null; console.warn('cities.json failed', e); toast('Could not load cities'); return null; }));
+}
+const cityFromRow = r => { const c = { name: r[0], region: cityData.a[r[1]], country: cityData.c[r[2]], lat: r[3], lon: r[4], pop: r[5] }; c.key = cityKey(c); return c; };
 
 // ---------- layout & render ----------
 function resize() {
@@ -115,16 +211,18 @@ function resize() {
 function drawStars() {
   const c = starsCv.getContext('2d'); c.setTransform(DPR, 0, 0, DPR, 0, 0); c.clearRect(0, 0, W, H);
   const rnd = d3.randomLcg(42), n = Math.round(W * H / 5200);
-  for (let i = 0; i < n; i++) {
-    c.globalAlpha = rnd() * 0.5 + 0.08; c.fillStyle = '#fff';
-    c.beginPath(); c.arc(rnd() * W, rnd() * H, rnd() * 1.05 + 0.2, 0, 7); c.fill();
-  }
+  for (let i = 0; i < n; i++) { c.globalAlpha = rnd() * 0.5 + 0.08; c.fillStyle = '#fff'; c.beginPath(); c.arc(rnd() * W, rnd() * H, rnd() * 1.05 + 0.2, 0, 7); c.fill(); }
 }
 const R = () => R0 * zoom;
-function colorOf(id) {
-  const st = status.get(id);
-  if (!st || (filter !== 'all' && filter !== st)) return null;
-  return COLORS[st];
+const center = () => [-rot[0], -rot[1]];
+const onFront = (ll, m = 0) => d3.geoDistance(ll, center()) < Math.PI / 2 - m;
+const showSt = st => filter === 'all' || filter === st;
+function visiblePins() {
+  const out = [];
+  const list = [...cities.values()].filter(c => showSt(c.status)).map(c => ({ c, st: c.status }));
+  if (selected && selected.type === 'city' && selected.pending) list.push({ c: selected.c, st: 'pending' });
+  for (const p of list) { const ll = [p.c.lon, p.c.lat]; if (onFront(ll, 0.02)) { const [x, y] = proj(ll); out.push({ ...p, x, y }); } }
+  return out;
 }
 function render() {
   const t0 = performance.now();
@@ -132,83 +230,89 @@ function render() {
   proj.scale(R()).translate([CX, CY]).rotate(rot);
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.clearRect(0, 0, W, H);
   const r = R();
-  // atmosphere glow
   let g = ctx.createRadialGradient(CX, CY, r * 0.96, CX, CY, r * 1.22);
   g.addColorStop(0, 'rgba(59,130,246,.38)'); g.addColorStop(0.35, 'rgba(59,130,246,.12)'); g.addColorStop(1, 'rgba(59,130,246,0)');
   ctx.fillStyle = g; ctx.beginPath(); ctx.arc(CX, CY, r * 1.22, 0, 7); ctx.fill();
-  // ocean
   g = ctx.createRadialGradient(CX - r * 0.3, CY - r * 0.35, r * 0.05, CX, CY, r);
   g.addColorStop(0, '#141d31'); g.addColorStop(1, '#0a0e18');
   ctx.fillStyle = g; ctx.beginPath(); path({ type:'Sphere' }); ctx.fill();
   ctx.strokeStyle = 'rgba(255,255,255,.04)'; ctx.lineWidth = 0.6; ctx.beginPath(); path(graticule); ctx.stroke();
-  // land
   ctx.fillStyle = COLORS.land; ctx.beginPath(); path(lo ? loLand : hiLand); ctx.fill();
-  // marked places (always hi-res so small places never vanish)
   for (const st of ['visited', 'upcoming']) {
-    if (filter !== 'all' && filter !== st) continue;
+    if (!showSt(st)) continue;
     ctx.beginPath(); let any = false;
     for (const [id, s] of status) if (s === st) { path(byId.get(id).geo); any = true; }
     if (any) { ctx.fillStyle = COLORS[st]; ctx.fill(); }
   }
-  if (hover) { ctx.beginPath(); path(hover.geo); ctx.fillStyle = 'rgba(255,255,255,.12)'; ctx.fill(); }
-  ctx.lineWidth = 0.6; ctx.strokeStyle = COLORS.border;
-  ctx.beginPath(); path(lo ? loBorders : hiBorders); ctx.stroke();
+  if (hover && hover.type === 'region') { ctx.beginPath(); path(hover.f.geo); ctx.fillStyle = 'rgba(255,255,255,.12)'; ctx.fill(); }
+  ctx.lineWidth = 0.6; ctx.strokeStyle = COLORS.border; ctx.beginPath(); path(lo ? loBorders : hiBorders); ctx.stroke();
   ctx.lineWidth = 0.5; ctx.strokeStyle = 'rgba(8,11,19,.85)'; ctx.beginPath(); path(stateBorders); ctx.stroke();
-  if (selected) { ctx.beginPath(); path(selected.geo); ctx.lineWidth = 1.8; ctx.lineJoin = 'round'; ctx.strokeStyle = '#fff'; ctx.stroke(); }
-  // limb shading + rim
+  if (selected && selected.type === 'region') { ctx.beginPath(); path(selected.f.geo); ctx.lineWidth = 1.8; ctx.lineJoin = 'round'; ctx.strokeStyle = '#fff'; ctx.stroke(); }
   g = ctx.createRadialGradient(CX - r * 0.35, CY - r * 0.4, r * 0.3, CX, CY, r * 1.02);
   g.addColorStop(0.55, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.5)');
   ctx.fillStyle = g; ctx.beginPath(); path({ type:'Sphere' }); ctx.fill();
   ctx.strokeStyle = 'rgba(120,170,255,.22)'; ctx.lineWidth = 1; ctx.beginPath(); path({ type:'Sphere' }); ctx.stroke();
+  // city pins
+  const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 600);
+  for (const p of visiblePins()) {
+    const rgb = RGB[p.st], sel = selected && selected.type === 'city' && selected.key === (p.c.key || cityKey(p.c));
+    const hov = hover && hover.type === 'city' && hover.key === p.c.key;
+    const gr = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, 14 + pulse * 3);
+    gr.addColorStop(0, `rgba(${rgb},.6)`); gr.addColorStop(0.45, `rgba(${rgb},.18)`); gr.addColorStop(1, `rgba(${rgb},0)`);
+    ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(p.x, p.y, 17, 0, 7); ctx.fill();
+    const rr = sel || hov ? 5 : 4;
+    ctx.beginPath(); ctx.arc(p.x, p.y, rr + 2.2, 0, 7); ctx.fillStyle = 'rgba(6,8,13,.75)'; ctx.fill();
+    ctx.beginPath(); ctx.arc(p.x, p.y, rr, 0, 7); ctx.fillStyle = `rgb(${rgb})`; ctx.fill();
+    ctx.lineWidth = 1.3; ctx.strokeStyle = '#fff'; ctx.stroke();
+    if (sel) { ctx.beginPath(); ctx.arc(p.x, p.y, 10, 0, 7); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.4; ctx.stroke(); }
+  }
   if (!lo) hiCost = 0.7 * hiCost + 0.3 * (performance.now() - t0);
   positionPop();
 }
-function autoSpin() { return !editing && !selected && !hover && !anim && !interacting && performance.now() - lastInteract > 6000; }
-let lastT = performance.now();
+function autoSpin() { return !editing && !selected && !hover && !anim && !interacting && performance.now() - lastInteract > 6000 && !document.querySelector('.modal:not(.hidden),.lightbox:not(.hidden)'); }
+let lastT = performance.now(), lastPinDraw = 0;
 function frame(t) {
   const dt = Math.min(64, t - lastT); lastT = t;
   if (anim) {
     const k = Math.min(1, (t - anim.t0) / anim.dur), e = d3.easeCubicInOut(k);
     rot = anim.ir(e); zoom = anim.iz(e); dirty = true;
-    if (k >= 1) { anim = null; if (anim_done) { const f = anim_done; anim_done = null; f(); } }
+    if (k >= 1) { anim = null; if (animDone) { const f = animDone; animDone = null; f(); } }
   } else if (autoSpin() && !document.hidden) { rot = [rot[0] + dt * 0.004, rot[1], 0]; dirty = true; }
+  if (cities.size && t - lastPinDraw > 50 && !document.hidden) { lastPinDraw = t; dirty = true; } // gentle pin pulse
   if (dirty) { dirty = false; render(); }
   requestAnimationFrame(frame);
 }
-let anim_done = null;
-function flyTo(f, done) {
-  const [lon, lat] = f.anchor;
+function flyTo(ll, small, done) {
+  const [lon, lat] = ll;
   const targetY = isPhone() ? H * 0.38 : H * 0.42;
-  const z = Math.max(zoom, f.kind === 'state' || d3.geoArea(f.geo) < 0.002 ? 1.6 : 1.15);
+  const z = Math.max(zoom, small ? 1.7 : 1.15);
   const s = Math.max(-0.85, Math.min(0.85, (CY - targetY) / (R0 * z)));
   const delta = Math.asin(s) * 180 / Math.PI;
   let tl = -lon; while (tl - rot[0] > 180) tl -= 360; while (tl - rot[0] < -180) tl += 360;
   const tphi = Math.max(-90, Math.min(90, -(lat - delta)));
   anim = { t0: performance.now(), dur: 1100, ir: d3.interpolate([rot[0], rot[1], 0], [tl, tphi, 0]), iz: d3.interpolate(zoom, z) };
-  anim_done = done || null; lastInteract = performance.now();
+  animDone = done || null; lastInteract = performance.now();
 }
 
 // ---------- hit testing ----------
-function hit(x, y) {
+function hitPin(x, y) {
+  let best = null, bd = 10;
+  for (const p of visiblePins()) { const d = Math.hypot(p.x - x, p.y - y); if (d < bd) { bd = d; best = p; } }
+  return best ? (cities.get(best.c.key) ? cityPlace(cities.get(best.c.key)) : selected) : null;
+}
+function hitRegion(x, y) {
   const ll = proj.invert([x, y]);
-  if (!ll || d3.geoDistance(ll, [-rot[0], -rot[1]]) > Math.PI / 2 - 0.005) return null;
-  if (Math.hypot(x - CX, y - CY) > R()) return null;
+  if (!ll || !onFront(ll, 0.005) || Math.hypot(x - CX, y - CY) > R()) return null;
   const inB = (b, [lon, lat]) => {
     if (lat < b[0][1] - 0.01 || lat > b[1][1] + 0.01) return false;
     if (b[0][0] <= b[1][0]) return lon >= b[0][0] - 0.01 && lon <= b[1][0] + 0.01;
-    return lon >= b[0][0] || lon <= b[1][0]; // crosses antimeridian
+    return lon >= b[0][0] || lon <= b[1][0];
   };
-  let found = null;
-  for (const f of features) {
-    if (f.kind !== 'state') continue;
-    if (inB(f.bbox, ll) && d3.geoContains(f.geo, ll)) return f;
-  }
-  for (const f of features) {
-    if (f.kind !== 'country') continue;
-    if (inB(f.bbox, ll) && d3.geoContains(f.geo, ll)) { found = f; break; }
-  }
-  return found;
+  for (const kind of ['state', 'country'])
+    for (const f of features) if (f.kind === kind && inB(f.bbox, ll) && d3.geoContains(f.geo, ll)) return f;
+  return null;
 }
+function hit(x, y) { const p = hitPin(x, y); if (p) return p; const f = hitRegion(x, y); return f ? regionPlace(f) : null; }
 
 // ---------- pointer / zoom ----------
 const pointers = new Map(); let downAt = null, moved = false, pinch = null;
@@ -229,11 +333,7 @@ canvas.addEventListener('pointermove', e => {
   }
   const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
   if (!moved && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 5) { moved = true; canvas.classList.add('dragging'); hideTip(); }
-  if (moved) {
-    const k = 180 / Math.PI / R();
-    rot = [rot[0] + dx * k, Math.max(-89, Math.min(89, rot[1] - dy * k)), 0];
-    dirty = true;
-  }
+  if (moved) { const k = 180 / Math.PI / R(); rot = [rot[0] + dx * k, Math.max(-89, Math.min(89, rot[1] - dy * k)), 0]; dirty = true; }
 });
 function endPointer(e) {
   if (!pointers.has(e.pointerId)) return;
@@ -247,72 +347,93 @@ function endPointer(e) {
 canvas.addEventListener('pointerup', endPointer);
 canvas.addEventListener('pointercancel', endPointer);
 canvas.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && !pointers.size) { hover = null; hideTip(); dirty = true; } });
-canvas.addEventListener('wheel', e => {
-  e.preventDefault(); zoom = clampZ(zoom * Math.exp(-e.deltaY * 0.0015)); dirty = true; lastInteract = performance.now(); anim = null;
-}, { passive: false });
-const clampZ = z => Math.max(0.6, Math.min(9, z));
+canvas.addEventListener('wheel', e => { e.preventDefault(); zoom = clampZ(zoom * Math.exp(-e.deltaY * 0.0015)); dirty = true; lastInteract = performance.now(); anim = null; }, { passive: false });
+const clampZ = z => Math.max(0.6, Math.min(12, z));
 
 const tip = $('#tooltip');
 function onHover(e) {
-  const f = hit(e.clientX, e.clientY);
-  if (f !== hover) { hover = f; dirty = true; }
-  canvas.classList.toggle('pointer', !!f);
-  if (!f) return hideTip();
-  const st = status.get(f.id);
-  tip.innerHTML = `${st ? `<i class="dot ${st[0]}"></i>` : ''}<span>${esc(f.name)}</span><em>${f.kind === 'state' ? 'US state · ' : ''}${st ? cap(st) : 'Not yet'}</em>`;
+  const p = hit(e.clientX, e.clientY);
+  if (!sameKey(p, hover)) { hover = p; dirty = true; }
+  canvas.classList.toggle('pointer', !!p);
+  if (!p) return hideTip();
+  const st = placeStatus(p), ph = photos.get(p.key);
+  let extra = '';
+  if (p.type === 'region') {
+    const cs = citiesIn(p.f);
+    if (cs.length) extra = `<small>${cs.length} ${cs.length === 1 ? 'city' : 'cities'}: ${esc(cs.slice(0, 4).map(c => c.name).join(', '))}${cs.length > 4 ? '…' : ''}</small>`;
+  }
+  if (ph) extra += `<small>${ph.length} photo${ph.length > 1 ? 's' : ''}</small>`;
+  const sub = subLabel(p);
+  tip.innerHTML = `${ph ? `<img class="tcov" src="${esc(ph[0].url)}" alt="">` : ''}${st ? `<i class="dot ${st[0]}"></i>` : ''}<div class="tc"><span>${esc(p.name)} <em>${sub ? esc(sub) + ' · ' : ''}${st ? cap(st) : 'Not yet'}</em></span>${extra}</div>`;
   tip.style.left = e.clientX + 'px'; tip.style.top = e.clientY + 'px';
   tip.classList.remove('hidden');
 }
 function hideTip() { tip.classList.add('hidden'); }
 function onClick(x, y) {
-  const f = hit(x, y);
+  const p = hit(x, y);
   closeFloating();
-  if (!f) { closePop(); return; }
-  openPop(f, proj.invert([x, y]));
+  if (!p) { closePop(); return; }
+  if (p.type === 'region') { p.anchor = proj.invert([x, y]); }
+  openPop(p);
 }
 
 // ---------- popover ----------
 const pop = $('#pop');
-function openPop(f, ll) {
-  selected = f; popAnchor = ll || f.anchor; dirty = true; hideTip();
+function openPop(p) {
+  selected = p; if (!p.anchor) p.anchor = placeAnchor(p);
+  dirty = true; hideTip();
   pop.classList.remove('hidden'); pop.style.animation = 'none'; void pop.offsetWidth; pop.style.animation = '';
   updatePop();
 }
 function updatePop() {
   if (!selected) return;
-  const st = status.get(selected.id);
+  const p = selected, st = placeStatus(p), ph = photos.get(p.key) || [];
   pop.classList.toggle('editing', editing);
-  $('#popName').innerHTML = esc(selected.name) + (selected.kind === 'state' ? '<em>US state</em>' : '') +
-    (!editing ? `<em>· ${st ? cap(st) : 'Not yet'}</em>` : '');
+  const sub = p.type === 'city' ? (p.c.region || p.c.country) : (p.f.kind === 'state' ? 'US state' : '');
+  $('#popName').innerHTML = esc(p.name) + (sub ? `<em>${esc(sub)}</em>` : '') + (!editing ? `<em>· ${st ? cap(st) : 'Not yet'}</em>` : '');
   pop.querySelectorAll('[data-set]').forEach(b => b.classList.toggle('on', b.dataset.set === st));
+  $('#popClear').textContent = p.type === 'city' ? 'Remove' : 'Clear';
+  $('#popCity').classList.toggle('hidden', p.type !== 'region');
+  $('#popPhotos').textContent = `▣ Photos${ph.length ? ' ' + ph.length : ''}`;
+  $('#popPhotos').disabled = p.type === 'city' && p.pending;
+  const cov = $('#popCover');
+  if (ph.length) { cov.src = ph[0].url; cov.classList.remove('hidden'); } else cov.classList.add('hidden');
+  const gal = $('#popGallery');
+  gal.textContent = `Photos ${ph.length} ›`; gal.classList.toggle('hidden', !ph.length);
+  $('#popEdit').classList.toggle('hidden', !!ph.length);
 }
-function closePop() { selected = null; popAnchor = null; pop.classList.add('hidden'); dirty = true; }
+function closePop() { selected = null; pop.classList.add('hidden'); dirty = true; }
 function positionPop() {
-  if (!selected || !popAnchor) return;
-  const vis = d3.geoDistance(popAnchor, [-rot[0], -rot[1]]) < Math.PI / 2 - 0.03;
-  const [x, y] = proj(popAnchor);
+  if (!selected || !selected.anchor) return;
+  const vis = onFront(selected.anchor, 0.03);
+  const [x, y] = proj(selected.anchor);
   pop.style.visibility = vis ? 'visible' : 'hidden';
   const w = pop.offsetWidth || 300;
   pop.style.left = Math.max(w / 2 + 8, Math.min(W - w / 2 - 8, x)) + 'px';
-  pop.style.top = Math.max(pop.offsetHeight + 26, y) + 'px';
+  pop.style.top = Math.max(pop.offsetHeight + 26, y - (selected.type === 'city' ? 6 : 0)) + 'px';
 }
 pop.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || !selected) return;
-  if (b.id === 'popEdit') { setEditing(true); return; }
-  setStatus(selected, b.dataset.set);
+  if (b.id === 'popEdit') return setEditing(true);
+  if (b.id === 'popCity') return openSearch(selected.f);
+  if (b.id === 'popPhotos') return openPhotos(selected);
+  if (b.id === 'popGallery') return openLightbox(selected, 0);
+  if (b.dataset.set) setStatus(selected, b.dataset.set);
 });
+$('#popCover').addEventListener('click', () => selected && openLightbox(selected, 0));
 
 // ---------- UI ----------
 const hint = $('#hint');
 function setEditing(on) {
   editing = on; $('#editBtn').setAttribute('aria-pressed', on);
   hint.classList.toggle('edit', on);
+  if (on) loadCities();
   updateHint(); updatePop(); dirty = true;
 }
 function updateHint() {
   const touch = matchMedia('(pointer:coarse)').matches;
-  hint.textContent = editing ? 'Editing · tap any country or state to mark it'
-    : status.size ? (touch ? 'Drag to spin · pinch to zoom · tap a place' : 'Drag to spin · scroll to zoom · click a place')
+  hint.textContent = editing ? 'Editing · tap a country or state, or search to add a city'
+    : (status.size || cities.size) ? (touch ? 'Drag to spin · pinch to zoom · tap a place' : 'Drag to spin · scroll to zoom · click a place')
     : 'Turn on Edit, then tap the places you’ve been';
 }
 $('#editBtn').addEventListener('click', () => setEditing(!editing));
@@ -323,100 +444,268 @@ document.querySelectorAll('.legend button').forEach(b => b.addEventListener('cli
 }));
 
 function refresh() {
-  let vc = 0, vs = 0, up = 0, anyUsVisited = false; const upList = [];
-  const lists = { visited: { country: [], state: [] }, upcoming: { country: [], state: [] } };
+  let vc = 0, vs = 0, up = 0, cv = 0, anyUs = false; const upList = [];
   for (const [id, st] of status) {
-    const f = byId.get(id); lists[st][f.kind].push(f);
-    if (st === 'upcoming') { up++; upList.push(f); continue; }
-    if (f.kind === 'country') vc++;
-    else { anyUsVisited = true; if (f.name !== 'District of Columbia') vs++; }
+    const f = byId.get(id);
+    if (st === 'upcoming') { up++; upList.push(regionPlace(f)); continue; }
+    if (f.kind === 'country') vc++; else { anyUs = true; if (f.name !== 'District of Columbia') vs++; }
   }
-  if (anyUsVisited) vc++;
+  for (const c of cities.values()) { if (c.status === 'visited') cv++; else { up++; upList.push(cityPlace(c)); } }
+  if (anyUs) vc++;
   const pct = vc / WORLD_COUNT * 100;
   $('#sCountries').innerHTML = `${vc}<small>/${WORLD_COUNT}</small>`;
   $('#sStates').innerHTML = `${vs}<small>/50</small>`;
+  $('#sCities').textContent = cv;
   $('#sUpcoming').textContent = up;
   $('#sPct').innerHTML = `${pct > 0 && pct < 10 ? pct.toFixed(1) : Math.round(pct)}<small>%</small>`;
   const chips = $('#chips'); chips.innerHTML = '';
   if (!upList.length) chips.innerHTML = '<span class="none">No upcoming trips yet</span>';
-  const maxChips = isPhone() ? 12 : 4;
-  upList.slice(0, maxChips).forEach(f => { const b = document.createElement('button'); b.className = 'chip'; b.textContent = f.name; b.onclick = () => goTo(f); chips.appendChild(b); });
+  const maxChips = isPhone() ? 12 : 3;
+  upList.slice(0, maxChips).forEach(p => { const b = document.createElement('button'); b.className = 'chip'; b.textContent = p.name; b.onclick = () => goTo(p); chips.appendChild(b); });
   if (upList.length > maxChips) { const b = document.createElement('button'); b.className = 'chip'; b.textContent = '+' + (upList.length - maxChips); b.onclick = toggleLists; chips.appendChild(b); }
-  // lists panel
-  const sec = (title, st) => {
-    const L = lists[st], n = L.country.length + L.state.length;
-    const items = arr => arr.sort((a, b) => a.name.localeCompare(b.name)).map(f => `<button data-id="${esc(f.id)}"><i class="dot ${st[0]}"></i>${esc(f.name)}</button>`).join('');
-    return `<div><h4><span>${title}</span><span>${n}</span></h4>${n ? '' : '<div class="none">Nothing yet</div>'}
-      ${L.country.length ? `<h5>Countries</h5>${items(L.country)}` : ''}${L.state.length ? `<h5>US states</h5>${items(L.state)}` : ''}</div>`;
-  };
-  $('#lists').innerHTML = sec('Visited', 'visited') + sec('Upcoming', 'upcoming');
+  renderLists();
   $('#exportBtn').classList.toggle('hidden', !isDirty());
   updateHint(); dirty = true;
 }
-$('#lists').addEventListener('click', e => { const b = e.target.closest('button[data-id]'); if (b) { goTo(byId.get(b.dataset.id)); } });
+function renderLists() {
+  const cityBtn = c => `<button class="city" data-city="${esc(c.key)}"><i class="dot ${c.status[0]}"></i>${esc(c.name)}</button>`;
+  const placed = new Set();
+  const sec = (title, st) => {
+    const regs = [...status].filter(([, s]) => s === st).map(([id]) => byId.get(id)).sort((a, b) => a.name.localeCompare(b.name));
+    const block = kind => regs.filter(f => f.kind === kind).map(f => {
+      const cs = citiesIn(f).sort((a, b) => a.name.localeCompare(b.name)); cs.forEach(c => placed.add(c.key));
+      return `<button data-id="${esc(f.id)}"><i class="dot ${st[0]}"></i>${esc(f.name)}${photos.get(regionKey(f)) ? ' <em style="font-style:normal;color:var(--muted);font-size:11px">▣</em>' : ''}</button>${cs.map(cityBtn).join('')}`;
+    }).join('');
+    const c1 = block('country'), c2 = block('state');
+    return { st, title, n: regs.length, html: (c1 ? `<h5>Countries</h5>${c1}` : '') + (c2 ? `<h5>US states</h5>${c2}` : '') };
+  };
+  const secs = [sec('Visited', 'visited'), sec('Upcoming', 'upcoming')];
+  $('#lists').innerHTML = secs.map(s => {
+    const orphans = [...cities.values()].filter(c => c.status === s.st && !placed.has(c.key));
+    const html = s.html + (orphans.length ? `<h5>Other cities</h5>${orphans.map(cityBtn).join('')}` : '');
+    const n = s.n + [...cities.values()].filter(c => c.status === s.st).length;
+    return `<div><h4><span>${s.title}</span><span>${n}</span></h4>${html || '<div class="none">Nothing yet</div>'}</div>`;
+  }).join('');
+}
+$('#lists').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.id) goTo(regionPlace(byId.get(b.dataset.id)));
+  else if (b.dataset.city) goTo(cityPlace(cities.get(b.dataset.city)));
+});
 function toggleLists() { const l = $('#lists'); const show = l.classList.contains('hidden'); closeFloating(); l.classList.toggle('hidden', !show); }
 $('#listsBtn').addEventListener('click', e => { e.stopPropagation(); toggleLists(); });
-function goTo(f) { closeFloating(); closePop(); flyTo(f, () => openPop(f, f.anchor)); selected = f; popAnchor = f.anchor; }
+function goTo(p) {
+  closeFloating(); closePop();
+  const small = p.type === 'city' || p.f.kind === 'state' || d3.geoArea(p.f.geo) < 0.002;
+  const target = placeAnchor(p);
+  selected = p; p.anchor = target;
+  flyTo(target, small, () => openPop(p));
+}
 
-// search
-const search = $('#search'), q = $('#q'), results = $('#results'); let act = 0, matches = [];
+// ---------- search (regions + cities, optionally scoped to a region) ----------
+const search = $('#search'), q = $('#q'), results = $('#results'); let act = 0, matches = [], scope = null;
 const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-function openSearch() { closeFloating(); search.classList.remove('hidden'); q.value = ''; renderResults(); q.focus(); }
+function openSearch(scopeF = null) {
+  closeFloating(); scope = scopeF || null;
+  search.classList.remove('hidden'); q.value = '';
+  let sc = search.querySelector('.scope'); if (sc) sc.remove();
+  if (scope) {
+    sc = document.createElement('div'); sc.className = 'scope';
+    sc.innerHTML = `<span>Cities in ${esc(scope.name)}</span><button>All places ✕</button>`;
+    sc.querySelector('button').onclick = () => openSearch(null);
+    search.prepend(sc);
+  }
+  q.placeholder = scope ? `Search cities in ${scope.name}…` : 'Search a country, US state or city…';
+  renderResults(); q.focus();
+  loadCities().then(() => { if (!search.classList.contains('hidden')) renderResults(); });
+}
+function cityMatches(s, limit) {
+  if (!cityData) return [];
+  const out = [], d = cityData.d;
+  const sc = scope ? (scope.kind === 'state' ? { c: 'United States', a: scope.name } : { c: scope.name }) : null;
+  const ci = sc ? cityData.c.indexOf(sc.c) : -1;
+  for (let i = 0; i < d.length && out.length < limit * 4; i++) {
+    const r = d[i];
+    if (sc && (r[2] !== ci || (sc.a && cityData.a[r[1]] !== sc.a))) continue;
+    if (s && !cityData.n[i].startsWith(s) && !(s.length > 2 && cityData.n[i].includes(s))) continue;
+    out.push(i);
+  }
+  out.sort((a, b) => (cityData.n[b].startsWith(s) - cityData.n[a].startsWith(s)) || (d[b][5] - d[a][5]));
+  return out.slice(0, limit).map(i => cityFromRow(d[i]));
+}
 function renderResults() {
   const s = norm(q.value.trim());
-  matches = !s ? [] : features.filter(f => norm(f.name).includes(s))
-    .sort((a, b) => (norm(b.name).startsWith(s) - norm(a.name).startsWith(s)) || a.name.localeCompare(b.name)).slice(0, 8);
+  matches = [];
+  if (!scope && s) matches = features.filter(f => norm(f.name).includes(s))
+    .sort((a, b) => (norm(b.name).startsWith(s) - norm(a.name).startsWith(s)) || a.name.localeCompare(b.name)).slice(0, 5).map(regionPlace);
+  const regionCount = matches.length;
+  if (scope || s.length >= 2) {
+    // already-saved cities first
+    const saved = [...cities.values()].filter(c => (!s || norm(c.name).startsWith(s)) && (!scope || regionOfCity(c) === scope)).map(cityPlace);
+    const ds = cityMatches(s, scope ? 10 : 6).filter(c => !cities.has(c.key)).map(cityPlace);
+    matches.push(...saved.slice(0, 4), ...ds);
+  }
   act = 0;
-  results.innerHTML = !s ? '<div class="empty">Type a country or US state</div>' : matches.length ? matches.map((f, i) => {
-    const st = status.get(f.id);
-    return `<button data-i="${i}" class="${i === act ? 'act' : ''}"><i class="dot ${st ? st[0] : 'n'}"></i>${esc(f.name)}<em>${f.kind === 'state' ? 'US state' : 'Country'}</em></button>`;
-  }).join('') : '<div class="empty">No match</div>';
+  if (!s && !scope) { results.innerHTML = '<div class="empty">Type a country, US state or city</div>'; return; }
+  if (!matches.length) { results.innerHTML = `<div class="empty">${cityData || !(scope || s.length >= 2) ? 'No match' : 'Loading cities…'}</div>`; return; }
+  results.innerHTML = matches.map((p, i) => {
+    const st = placeStatus(p);
+    const head = i === regionCount && i > 0 ? '<div class="grp">Cities</div>' : (i === 0 && regionCount ? '<div class="grp">Places</div>' : (i === 0 ? '<div class="grp">Cities</div>' : ''));
+    const label = p.type === 'city' ? `${esc(p.name)}<span style="color:var(--muted)">, ${esc([p.c.region, p.c.country].filter(Boolean).join(', '))}</span>` : esc(p.name);
+    return `${head}<button data-i="${i}" class="${i === act ? 'act' : ''}"><i class="dot ${st ? st[0] : 'n'}"></i><span>${label}</span><em>${p.type === 'city' ? 'City' : p.f.kind === 'state' ? 'US state' : 'Country'}</em></button>`;
+  }).join('');
 }
-function choose(i) { const f = matches[i]; if (!f) return; search.classList.add('hidden'); setEditing(true); goTo(f); }
+function choose(i) { const p = matches[i]; if (!p) return; search.classList.add('hidden'); setEditing(true); goTo(p); }
 q.addEventListener('input', renderResults);
 q.addEventListener('keydown', e => {
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); act = (act + (e.key === 'ArrowDown' ? 1 : -1) + matches.length) % Math.max(1, matches.length); results.querySelectorAll('button').forEach((b, i) => b.classList.toggle('act', i === act)); }
   if (e.key === 'Enter') choose(act);
 });
-results.addEventListener('click', e => { const b = e.target.closest('button'); if (b) choose(+b.dataset.i); });
+results.addEventListener('click', e => { const b = e.target.closest('button[data-i]'); if (b) choose(+b.dataset.i); });
 $('#searchBtn').addEventListener('click', e => { e.stopPropagation(); search.classList.contains('hidden') ? openSearch() : search.classList.add('hidden'); });
 function closeFloating() { search.classList.add('hidden'); $('#lists').classList.add('hidden'); }
 
-// export modal
+// ---------- photos manager ----------
+const phModal = $('#photosModal'); let phPlace = null;
+function openPhotos(p) { phPlace = p; $('#phTitle').textContent = p.name; renderPhotos(); phModal.classList.remove('hidden'); }
+function renderPhotos() {
+  const arr = photos.get(phPlace.key) || [];
+  $('#pgrid').innerHTML = arr.map((x, i) => `<div class="pitem" data-i="${i}"><img src="${esc(x.url)}" alt="">${i === 0 ? '<span class="badge">Cover</span>' : ''}
+    <input value="${esc(x.caption)}" placeholder="Caption (optional)" maxlength="140">
+    <div class="pact"><button data-a="left" ${i === 0 ? 'disabled' : ''} title="Move left">‹</button><button data-a="cover" ${i === 0 ? 'disabled' : ''} title="Make cover">★</button><button data-a="right" ${i === arr.length - 1 ? 'disabled' : ''} title="Move right">›</button><button data-a="del" title="Delete">✕</button></div></div>`).join('');
+  const left = MAX_PHOTOS - arr.length;
+  $('#drop').classList.toggle('full', left <= 0);
+  $('#dropTxt').textContent = left <= 0 ? 'That’s 5. Remove one to add another.' : `Drop images here or click to choose · ${left} of ${MAX_PHOTOS} left`;
+  $('#file').disabled = left <= 0;
+}
+$('#pgrid').addEventListener('click', async e => {
+  const item = e.target.closest('.pitem'); if (!item) return;
+  const i = +item.dataset.i, arr = photos.get(phPlace.key);
+  if (e.target.tagName === 'IMG') return openLightbox(phPlace, i);
+  const a = e.target.closest('button')?.dataset.a; if (!a) return;
+  if (a === 'left' && i > 0) [arr[i - 1], arr[i]] = [arr[i], arr[i - 1]];
+  if (a === 'right' && i < arr.length - 1) [arr[i + 1], arr[i]] = [arr[i], arr[i + 1]];
+  if (a === 'cover') arr.unshift(arr.splice(i, 1)[0]);
+  if (a === 'del') { const [x] = arr.splice(i, 1); if (x.id) { URL.revokeObjectURL(x.url); idb.del(x.id).catch(() => {}); } if (!arr.length) photos.delete(phPlace.key); }
+  renderPhotos(); changed();
+});
+$('#pgrid').addEventListener('change', e => {
+  if (e.target.tagName !== 'INPUT') return;
+  const i = +e.target.closest('.pitem').dataset.i; photos.get(phPlace.key)[i].caption = e.target.value.trim(); changed();
+});
+$('#file').addEventListener('change', e => { addFiles([...e.target.files]); e.target.value = ''; });
+const drop = $('#drop');
+['dragenter', 'dragover'].forEach(t => phModal.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach(t => phModal.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
+phModal.addEventListener('drop', e => addFiles([...(e.dataTransfer?.files || [])]));
+async function addFiles(files) {
+  files = files.filter(f => f.type.startsWith('image/'));
+  if (!files.length || !phPlace) return;
+  const arr = photos.get(phPlace.key) || [];
+  const left = MAX_PHOTOS - arr.length;
+  if (left <= 0) return toast('Max 5 photos per place');
+  if (files.length > left) toast(`Max 5 photos per place · added ${left}`);
+  let added = 0;
+  for (const file of files.slice(0, left)) {
+    try {
+      const blob = await compress(file);
+      const id = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+      await idb.put(id, blob);
+      arr.push({ id, caption: '', url: URL.createObjectURL(blob) }); added++;
+    } catch (err) { console.warn('photo failed', err); toast(`Couldn’t read ${file.name}`); }
+  }
+  if (arr.length) photos.set(phPlace.key, arr);
+  // a place with photos is at least a place you've been or are going
+  if (added && phPlace.type === 'region' && !status.get(phPlace.f.id)) setRegionStatus(phPlace.f, 'visited');
+  renderPhotos(); changed();
+}
+async function compress(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const k = Math.min(1, MAX_EDGE / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); bmp.close && bmp.close();
+  return await new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('encode failed')), 'image/jpeg', JPEG_Q));
+}
+$('#phDone').addEventListener('click', () => phModal.classList.add('hidden'));
+phModal.addEventListener('click', e => { if (e.target === phModal) phModal.classList.add('hidden'); });
+
+// ---------- lightbox ----------
+const lb = $('#lb'); let lbPlace = null, lbI = 0;
+function openLightbox(p, i) { lbPlace = p; lbI = i; lb.classList.remove('hidden'); showLb(); }
+function showLb() {
+  const arr = photos.get(lbPlace.key) || []; if (!arr.length) return closeLb();
+  lbI = (lbI + arr.length) % arr.length;
+  const x = arr[lbI], img = $('#lbImg');
+  img.style.animation = 'none'; void img.offsetWidth; img.style.animation = '';
+  img.src = x.url; $('#lbCap').textContent = x.caption || '';
+  $('#lbName').textContent = lbPlace.name; $('#lbCount').textContent = `${lbI + 1} / ${arr.length}`;
+  $('#lbStrip').innerHTML = arr.length > 1 ? arr.map((y, j) => `<img src="${esc(y.url)}" data-j="${j}" class="${j === lbI ? 'on' : ''}" alt="">`).join('') : '';
+  $('#lbPrev').style.visibility = $('#lbNext').style.visibility = arr.length > 1 ? 'visible' : 'hidden';
+}
+function closeLb() { lb.classList.add('hidden'); }
+$('#lbX').addEventListener('click', closeLb);
+$('#lbPrev').addEventListener('click', () => { lbI--; showLb(); });
+$('#lbNext').addEventListener('click', () => { lbI++; showLb(); });
+$('#lbStrip').addEventListener('click', e => { if (e.target.dataset.j) { lbI = +e.target.dataset.j; showLb(); } });
+lb.addEventListener('click', e => { if (e.target === lb || e.target.tagName === 'FIGURE') closeLb(); });
+let swipe = null;
+lb.addEventListener('pointerdown', e => { swipe = { x: e.clientX, y: e.clientY }; });
+lb.addEventListener('pointerup', e => {
+  if (!swipe) return; const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y; swipe = null;
+  if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy)) { lbI += dx < 0 ? 1 : -1; showLb(); }
+});
+
+// ---------- export (.zip with places.json + photos/) ----------
 const modal = $('#modal');
 $('#exportBtn').addEventListener('click', () => { $('#json').value = pretty(serialize()); modal.classList.remove('hidden'); });
 $('#close').addEventListener('click', () => modal.classList.add('hidden'));
 modal.addEventListener('click', e => { if (e.target === modal) modal.classList.add('hidden'); });
-$('#dl').addEventListener('click', () => {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([pretty(serialize())], { type: 'application/json' }));
-  a.download = 'places.json'; document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000); toast('places.json downloaded');
+async function buildZip() {
+  const zip = new JSZip();
+  zip.file('places.json', pretty(serialize()));
+  for (const [k, arr] of photos) for (const x of arr) {
+    const blob = x.id ? await idb.get(x.id) : await fetch(x.src).then(r => r.ok ? r.blob() : null).catch(() => null);
+    if (blob) zip.file(photoSrc(k, x), blob); else console.warn('missing photo', photoSrc(k, x));
+  }
+  zip.file('HOW-TO-PUBLISH.txt', 'Unzip into the travel-globe repo: replace places.json and the whole photos/ folder, then\n  git add -A && git commit -m "Update places" && git push\nThe repo is public, so published photos are public.\n');
+  return zip.generateAsync({ type: 'blob' });
+}
+$('#dl').addEventListener('click', async () => {
+  const b = $('#dl'); b.disabled = true; b.textContent = 'Zipping…';
+  try {
+    const blob = await buildZip();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'travel-globe-export.zip';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('Export downloaded');
+  } catch (e) { console.error(e); toast('Export failed'); }
+  b.disabled = false; b.textContent = 'Download .zip';
 });
 $('#copy').addEventListener('click', async () => {
   const txt = pretty(serialize());
   try { await navigator.clipboard.writeText(txt); } catch (e) { const t = $('#json'); t.select(); document.execCommand('copy'); }
-  toast('Copied to clipboard');
+  toast('places.json copied (photos need the .zip)');
 });
-$('#discard').addEventListener('click', () => {
-  if (!confirm('Discard edits saved in this browser and go back to the published places.json?')) return;
-  localStorage.removeItem(STORE_KEY); applyPlaces(published); modal.classList.add('hidden'); closePop(); toast('Back to published places');
+$('#discard').addEventListener('click', async () => {
+  if (!confirm('Discard edits and photos saved in this browser and go back to the published places.json?')) return;
+  localStorage.removeItem(STORE_KEY); await applyPlaces(published); gcPhotos(); modal.classList.add('hidden'); closePop(); toast('Back to published places');
 });
 
 let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.add('hidden'), 2600); }
-const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
 const cap = s => s[0].toUpperCase() + s.slice(1);
 
 document.addEventListener('keydown', e => {
+  if (!lb.classList.contains('hidden')) {
+    if (e.key === 'ArrowLeft') { lbI--; showLb(); } else if (e.key === 'ArrowRight') { lbI++; showLb(); } else if (e.key === 'Escape') closeLb();
+    return;
+  }
   if (e.target.matches('input,textarea')) { if (e.key === 'Escape') search.classList.add('hidden'); return; }
-  if (e.key === 'Escape') { modal.classList.add('hidden'); closeFloating(); closePop(); }
+  if (e.key === 'Escape') { modal.classList.add('hidden'); phModal.classList.add('hidden'); closeFloating(); closePop(); }
   else if (e.key === '/') { e.preventDefault(); openSearch(); }
-  else if (e.key.toLowerCase() === 'e' && !e.metaKey && !e.ctrlKey) setEditing(!editing);
+  else if (e.key.toLowerCase() === 'e' && !e.metaKey && !e.ctrlKey && document.querySelector('.modal:not(.hidden)') === null) setEditing(!editing);
 });
-document.addEventListener('pointerdown', e => {
-  if (!e.target.closest('#search,#searchBtn,#lists,#listsBtn,.chip')) closeFloating();
-});
+document.addEventListener('pointerdown', e => { if (!e.target.closest('#search,#searchBtn,#lists,#listsBtn,.chip,#pop')) closeFloating(); });
 addEventListener('resize', () => { resize(); refresh(); });
 
 // ---------- boot ----------
@@ -424,5 +713,9 @@ resize();
 load().then(() => { setEditing(false); dirty = true; requestAnimationFrame(frame); window.__travelGlobeReady = true; })
   .catch(err => { console.error(err); toast('Could not load map data'); });
 // test hooks (used by headless checks)
-window.__tg = { hit: (x, y) => hit(x, y)?.name || null, project: name => { const f = features.find(f => f.name === name); return f ? proj(f.anchor) : null; }, status: () => serialize(), setRot: r => { rot = r; dirty = true; } };
+window.__tg = {
+  hit: (x, y) => hit(x, y)?.name || null,
+  project: name => { const f = features.find(f => f.name === name); if (f) return proj(f.anchor); const c = [...cities.values()].find(c => c.name === name); return c ? proj([c.lon, c.lat]) : null; },
+  status: () => serialize(), setRot: (r, z) => { rot = r; if (z) zoom = z; dirty = true; }, buildZip, citiesLoaded: () => !!cityData,
+};
 })();

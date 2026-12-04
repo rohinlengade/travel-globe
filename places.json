@@ -6,5 +6,7 @@
   "upcoming": {
     "countries": [],
     "us_states": []
-  }
+  },
+  "cities": [],
+  "photos": {}
 }
