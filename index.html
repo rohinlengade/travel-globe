@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Travel Globe · Rohin</title>
+<meta name="description" content="Countries and US states Rohin has visited, and where he's going next.">
+<meta name="theme-color" content="#06080d">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='13' fill='%230a0e18' stroke='%235eead4' stroke-width='2'/><path d='M7 13c4 1 6-2 9 0s5 4 9 2' stroke='%23f5b84b' stroke-width='2' fill='none'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="stars" aria-hidden="true"></canvas>
+<canvas id="globe" aria-label="Interactive globe of visited and upcoming places"></canvas>
+
+<header class="top">
+  <div class="brand">atlas <span>/ rohin</span></div>
+  <div class="legend pill" role="tablist" aria-label="Filter">
+    <button data-filter="visited"><i class="dot v"></i>Visited</button>
+    <button data-filter="upcoming"><i class="dot u"></i>Upcoming</button>
+    <button data-filter="all" class="on"><i class="dot n"></i>All</button>
+  </div>
+  <div class="tools">
+    <button class="pill tool" id="searchBtn" aria-label="Search places">⌕<span class="lbl">&nbsp;Search</span></button>
+    <button class="pill tool hidden" id="exportBtn" title="You have local changes. Export places.json"><i class="dot u pulse"></i><span class="lbl">Export</span></button>
+    <button class="pill tool" id="editBtn" aria-pressed="false">✎<span class="lbl">&nbsp;Edit</span></button>
+  </div>
+</header>
+<div class="hint" id="hint"></div>
+
+<div class="search glass hidden" id="search">
+  <input id="q" type="search" placeholder="Search a country or US state…" autocomplete="off" spellcheck="false">
+  <div class="results" id="results"></div>
+</div>
+
+<div class="tooltip glass hidden" id="tooltip"></div>
+
+<div class="popover hidden" id="pop" role="dialog">
+  <span class="t" id="popName"></span>
+  <button class="o" data-set="visited"><i class="dot v"></i>Visited</button>
+  <button class="o" data-set="upcoming"><i class="dot u"></i>Upcoming</button>
+  <button class="o" data-set="clear">Clear</button>
+  <button class="o edit-cta" id="popEdit">✎ Edit</button>
+</div>
+
+<div class="lists glass hidden" id="lists"></div>
+
+<footer class="bar glass">
+  <div class="s"><b id="sCountries">0<small>/195</small></b><span>Countries</span></div>
+  <div class="s"><b id="sStates">0<small>/50</small></b><span>US states</span></div>
+  <div class="s"><b id="sUpcoming">0</b><span>Upcoming</span></div>
+  <div class="s"><b id="sPct">0<small>%</small></b><span>Of the world</span></div>
+  <div class="next"><div class="h">Next trips <button id="listsBtn" class="link">All lists ›</button></div><div class="chips" id="chips"></div></div>
+</footer>
+
+<div class="modal hidden" id="modal">
+  <div class="sheet glass">
+    <h3>Export places.json</h3>
+    <p>Your edits live in this browser only. To publish them, replace <code>places.json</code> in the repo with this file and push.</p>
+    <textarea id="json" readonly spellcheck="false"></textarea>
+    <div class="row">
+      <button class="btn primary" id="dl">Download</button>
+      <button class="btn" id="copy">Copy</button>
+      <span class="grow"></span>
+      <button class="btn ghost" id="discard">Discard local edits</button>
+      <button class="btn ghost" id="close">Close</button>
+    </div>
+  </div>
+</div>
+<div class="toast hidden" id="toast"></div>
+
+<script src="vendor/d3.min.js"></script>
+<script src="vendor/topojson-client.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
