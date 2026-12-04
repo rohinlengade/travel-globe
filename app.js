@@ -224,34 +224,56 @@ function visiblePins() {
   for (const p of list) { const ll = [p.c.lon, p.c.lat]; if (onFront(ll, 0.02)) { const [x, y] = proj(ll); out.push({ ...p, x, y }); } }
   return out;
 }
+let timeOffset = 0; // minutes, from the time scrubber
+const simNow = () => new Date(Date.now() + timeOffset * 60000);
+function sunView() {
+  const [lon, lat] = d3.geoRotation(rot)(Earth.subsolar(simNow()));
+  const l = lon * Math.PI / 180, p = lat * Math.PI / 180;
+  return [Math.cos(p) * Math.sin(l), Math.sin(p), Math.cos(p) * Math.cos(l)];
+}
 function render() {
   const t0 = performance.now();
   const lo = (interacting || anim || autoSpin()) && hiCost > 14;
   proj.scale(R()).translate([CX, CY]).rotate(rot);
+  const real = Earth.ok && Earth.ready;
+  if (Earth.ok) Earth.render({ w: canvas.width, h: canvas.height, cx: CX * DPR, cy: CY * DPR, r: R() * DPR, rot, sun: sunView() });
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.clearRect(0, 0, W, H);
   const r = R();
-  let g = ctx.createRadialGradient(CX, CY, r * 0.96, CX, CY, r * 1.22);
-  g.addColorStop(0, 'rgba(59,130,246,.38)'); g.addColorStop(0.35, 'rgba(59,130,246,.12)'); g.addColorStop(1, 'rgba(59,130,246,0)');
-  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(CX, CY, r * 1.22, 0, 7); ctx.fill();
-  g = ctx.createRadialGradient(CX - r * 0.3, CY - r * 0.35, r * 0.05, CX, CY, r);
-  g.addColorStop(0, '#141d31'); g.addColorStop(1, '#0a0e18');
-  ctx.fillStyle = g; ctx.beginPath(); path({ type:'Sphere' }); ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,.04)'; ctx.lineWidth = 0.6; ctx.beginPath(); path(graticule); ctx.stroke();
-  ctx.fillStyle = COLORS.land; ctx.beginPath(); path(lo ? loLand : hiLand); ctx.fill();
+  let g;
+  if (!real) { // flat fallback (no WebGL2, or textures still loading)
+    g = ctx.createRadialGradient(CX, CY, r * 0.96, CX, CY, r * 1.22);
+    g.addColorStop(0, 'rgba(59,130,246,.38)'); g.addColorStop(0.35, 'rgba(59,130,246,.12)'); g.addColorStop(1, 'rgba(59,130,246,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(CX, CY, r * 1.22, 0, 7); ctx.fill();
+    g = ctx.createRadialGradient(CX - r * 0.3, CY - r * 0.35, r * 0.05, CX, CY, r);
+    g.addColorStop(0, '#141d31'); g.addColorStop(1, '#0a0e18');
+    ctx.fillStyle = g; ctx.beginPath(); path({ type:'Sphere' }); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.04)'; ctx.lineWidth = 0.6; ctx.beginPath(); path(graticule); ctx.stroke();
+    ctx.fillStyle = COLORS.land; ctx.beginPath(); path(lo ? loLand : hiLand); ctx.fill();
+  }
+  // borders first (subtle on imagery), then marked places on top
+  ctx.lineWidth = real ? 0.55 : 0.6; ctx.strokeStyle = real ? 'rgba(255,255,255,.2)' : COLORS.border;
+  ctx.beginPath(); path(lo ? loBorders : hiBorders); ctx.stroke();
+  ctx.lineWidth = 0.5; ctx.strokeStyle = real ? 'rgba(255,255,255,.13)' : 'rgba(8,11,19,.85)'; ctx.beginPath(); path(stateBorders); ctx.stroke();
   for (const st of ['visited', 'upcoming']) {
     if (!showSt(st)) continue;
     ctx.beginPath(); let any = false;
     for (const [id, s] of status) if (s === st) { path(byId.get(id).geo); any = true; }
-    if (any) { ctx.fillStyle = COLORS[st]; ctx.fill(); }
+    if (!any) continue;
+    if (real) {
+      ctx.fillStyle = `rgba(${RGB[st]},.34)`; ctx.fill();
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(4,8,16,.45)'; ctx.stroke();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = `rgba(${RGB[st]},.95)`; ctx.stroke();
+    } else { ctx.fillStyle = COLORS[st]; ctx.fill(); }
   }
-  if (hover && hover.type === 'region') { ctx.beginPath(); path(hover.f.geo); ctx.fillStyle = 'rgba(255,255,255,.12)'; ctx.fill(); }
-  ctx.lineWidth = 0.6; ctx.strokeStyle = COLORS.border; ctx.beginPath(); path(lo ? loBorders : hiBorders); ctx.stroke();
-  ctx.lineWidth = 0.5; ctx.strokeStyle = 'rgba(8,11,19,.85)'; ctx.beginPath(); path(stateBorders); ctx.stroke();
-  if (selected && selected.type === 'region') { ctx.beginPath(); path(selected.f.geo); ctx.lineWidth = 1.8; ctx.lineJoin = 'round'; ctx.strokeStyle = '#fff'; ctx.stroke(); }
-  g = ctx.createRadialGradient(CX - r * 0.35, CY - r * 0.4, r * 0.3, CX, CY, r * 1.02);
-  g.addColorStop(0.55, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.5)');
-  ctx.fillStyle = g; ctx.beginPath(); path({ type:'Sphere' }); ctx.fill();
-  ctx.strokeStyle = 'rgba(120,170,255,.22)'; ctx.lineWidth = 1; ctx.beginPath(); path({ type:'Sphere' }); ctx.stroke();
+  if (hover && hover.type === 'region') { ctx.beginPath(); path(hover.f.geo); ctx.fillStyle = 'rgba(255,255,255,.14)'; ctx.fill(); if (real) { ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,.6)'; ctx.stroke(); } }
+  if (selected && selected.type === 'region') { ctx.beginPath(); path(selected.f.geo); ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.strokeStyle = '#fff'; ctx.stroke(); }
+  if (!real) {
+    g = ctx.createRadialGradient(CX - r * 0.35, CY - r * 0.4, r * 0.3, CX, CY, r * 1.02);
+    g.addColorStop(0.55, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.5)');
+    ctx.fillStyle = g; ctx.beginPath(); path({ type:'Sphere' }); ctx.fill();
+    ctx.strokeStyle = 'rgba(120,170,255,.22)'; ctx.lineWidth = 1; ctx.beginPath(); path({ type:'Sphere' }); ctx.stroke();
+  }
   // city pins
   const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 600);
   for (const p of visiblePins()) {
@@ -269,6 +291,21 @@ function render() {
   if (!lo) hiCost = 0.7 * hiCost + 0.3 * (performance.now() - t0);
   positionPop();
 }
+// sky / UI tint follows the viewer's local time (deep space at night, a bluer hint by day)
+const mixc = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+function updateSky() {
+  const d = simNow(), h = d.getHours() + d.getMinutes() / 60;
+  const x = Math.cos((h - 12.5) / 12 * Math.PI);            // ~sun altitude proxy, -1..1
+  const day = Math.max(0, Math.min(1, (x + 0.2) / 0.6));
+  const tw = Math.exp(-Math.pow(x / 0.22, 2));
+  const c1 = mixc([15, 20, 34], [22, 40, 78], day), c2 = mixc([6, 8, 13], [8, 14, 32], day);
+  document.body.style.background = `radial-gradient(ellipse at 50% 110%, rgba(255,140,80,${(0.13 * tw).toFixed(3)}) 0%, rgba(255,140,80,0) 45%), radial-gradient(ellipse at 50% 60%, rgb(${c1}) 0%, rgb(${c2}) 65%)`;
+  starsCv.style.opacity = (1 - 0.55 * day).toFixed(2);
+  document.documentElement.style.setProperty('--glass', `rgba(${mixc([16, 20, 30], [18, 28, 50], day)},.58)`);
+  const icon = day > 0.5 ? '☀' : tw > 0.5 ? '◐' : '☾';
+  $('#clockBtn').innerHTML = `<span class="ic">${icon}</span>${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${timeOffset ? `<em>${timeOffset > 0 ? '+' : '−'}${fmtOff(Math.abs(timeOffset))}</em>` : '<i class="live"></i>'}`;
+}
+const fmtOff = m => (m >= 60 ? Math.floor(m / 60) + 'h' : '') + (m % 60 ? (m % 60) + 'm' : '');
 function autoSpin() { return !editing && !selected && !hover && !anim && !interacting && performance.now() - lastInteract > 6000 && !document.querySelector('.modal:not(.hidden),.lightbox:not(.hidden)'); }
 let lastT = performance.now(), lastPinDraw = 0;
 function frame(t) {
@@ -705,17 +742,25 @@ document.addEventListener('keydown', e => {
   else if (e.key === '/') { e.preventDefault(); openSearch(); }
   else if (e.key.toLowerCase() === 'e' && !e.metaKey && !e.ctrlKey && document.querySelector('.modal:not(.hidden)') === null) setEditing(!editing);
 });
-document.addEventListener('pointerdown', e => { if (!e.target.closest('#search,#searchBtn,#lists,#listsBtn,.chip,#pop')) closeFloating(); });
+document.addEventListener('pointerdown', e => { if (!e.target.closest('#search,#searchBtn,#lists,#listsBtn,.chip,#pop')) closeFloating(); if (!e.target.closest('#clock')) $('#clock').classList.remove('open'); });
 addEventListener('resize', () => { resize(); refresh(); });
 
+// ---------- time chip / scrubber ----------
+$('#clockBtn').addEventListener('click', e => { e.stopPropagation(); $('#clock').classList.toggle('open'); });
+$('#scrub').addEventListener('input', e => { timeOffset = +e.target.value; updateSky(); dirty = true; });
+$('#nowBtn').addEventListener('click', () => { timeOffset = 0; $('#scrub').value = 0; updateSky(); dirty = true; $('#clock').classList.remove('open'); });
+setInterval(() => { updateSky(); dirty = true; }, 30000);
+
 // ---------- boot ----------
-resize();
+Earth.init($('#earth'));
+Earth.start(innerWidth >= 860, () => { dirty = true; });
+resize(); updateSky();
 load().then(() => { setEditing(false); dirty = true; requestAnimationFrame(frame); window.__travelGlobeReady = true; })
   .catch(err => { console.error(err); toast('Could not load map data'); });
 // test hooks (used by headless checks)
 window.__tg = {
   hit: (x, y) => hit(x, y)?.name || null,
   project: name => { const f = features.find(f => f.name === name); if (f) return proj(f.anchor); const c = [...cities.values()].find(c => c.name === name); return c ? proj([c.lon, c.lat]) : null; },
-  status: () => serialize(), setRot: (r, z) => { rot = r; if (z) zoom = z; dirty = true; }, buildZip, citiesLoaded: () => !!cityData,
+  status: () => serialize(), setRot: (r, z) => { rot = r; if (z) zoom = z; dirty = true; }, buildZip, citiesLoaded: () => !!cityData, earth: () => ({ ok: Earth.ok, ready: Earth.ready }), setTime: m => { timeOffset = m; updateSky(); dirty = true; }, sunAt: () => Earth.subsolar(simNow()),
 };
 })();

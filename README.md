@@ -1,10 +1,18 @@
 # Travel Globe
 
 A minimal 3D globe of the countries, US states and cities I've visited, the trips coming up, and a few photos from each.
+The Earth is drawn like Apple's globe wallpaper: real NASA imagery with a live day/night terminator for the current time. The day side uses Blue Marble, the night side uses Black Marble city lights, and there's a soft twilight band and an atmospheric glow.
 
 **Live:** https://rohinlengade.github.io/travel-globe/
 
-It's a static site with no build step: plain HTML, CSS and JS, with d3, topojson-client and JSZip vendored in `vendor/` and the map and city data in `data/`.
+It's a static site with no build step: plain HTML, CSS and JS, with d3, topojson-client and JSZip vendored in `vendor/`, the map and city data in `data/`, and the Earth textures in `textures/`.
+
+## Day & night
+
+- `earth.js` renders the globe with a small WebGL2 shader. It reprojects the textures with the same orthographic rotation d3 uses, so country and state outlines, overlays and pins line up exactly. The sun position is computed from the real date and time (subsolar point, accurate to about 0.1°) and refreshed every 30 s. It stays fixed to real time while you spin the globe.
+- The background and glass panels shift gently with *your* local time: deep space at night, a bluer hint by day, and a warm glow near sunrise and sunset.
+- The small clock chip under the title shows the live time. Click it to scrub ±12 h and see the terminator move; **Now** goes back to live.
+- Phones load the 2k textures. Desktops load the 2k textures first, then swap in 4k. Without WebGL2 the site falls back to the flat dark globe.
 
 ## Updating my places
 
@@ -56,6 +64,8 @@ python3 -m http.server 8000   # then open http://localhost:8000
 - Shortcuts: `E` toggles edit, `/` opens search, `Esc` closes things, `←` / `→` move through the gallery.
 
 ## Data & licenses
+
+- Earth imagery: NASA Earth Observatory / Visible Earth, which is public domain. Day: [Blue Marble Next Generation](https://visibleearth.nasa.gov/collection/1484/blue-marble), August 2004, with topography and bathymetry (Reto Stöckli, NASA GSFC). Night: [Black Marble 2016](https://earthobservatory.nasa.gov/features/NightLights) (NASA Earth Observatory / Joshua Stevens, Suomi NPP VIIRS data, Miguel Román, NASA GSFC). Both are downscaled to 4096×2048 and 2048×1024 JPEGs in `textures/`.
 
 - Countries: [world-atlas](https://github.com/topojson/world-atlas) 1:50m, plus 1:110m used while spinning, from Natural Earth (public domain).
 - US states: [us-atlas](https://github.com/topojson/us-atlas), from the US Census Bureau (public domain).
