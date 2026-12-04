@@ -51,7 +51,7 @@ async function load() {
     fetch('data/countries.json').then(r => r.json()),
     fetch('data/countries-lo.json').then(r => r.json()),
     fetch('data/us-states.json').then(r => r.json()),
-    fetch('places.json', { cache: 'no-store' }).then(r => r.ok ? r.json() : {}).catch(() => ({})),
+    fetchRemote(),
   ]);
   const countries = topojson.feature(world, world.objects.countries).features;
   hiLand = { type:'FeatureCollection', features: countries };
@@ -65,10 +65,14 @@ async function load() {
   let local = null;
   try { local = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { local = null; }
   if (local && local.places) {
-    const lp = canon(normalize(local.places, true));
-    await applyPlaces(lp);
+    // merge unsynced edits from this device with whatever is in the repo now
+    const ours = canon(normalize(local.places, true));
+    const base = local.base ? canon(normalize(local.base)) : published;
+    await applyPlaces(merge3(base, ours, published));
     if (!isDirty()) { localStorage.removeItem(STORE_KEY); await applyPlaces(published); }
+    else { save(); scheduleSync(1500); }
   } else await applyPlaces(published);
+  setSync(token ? 'saved' : 'local');
   gcPhotos();
 }
 function add(f, kind) {
@@ -147,10 +151,169 @@ function serialize(local = false) {
 const pretty = o => JSON.stringify(o, null, 2) + '\n';
 const isDirty = () => published && pretty(serialize()) !== pretty(published);
 function save() {
-  if (isDirty()) localStorage.setItem(STORE_KEY, JSON.stringify({ places: serialize(true), savedAt: new Date().toISOString() }));
+  if (isDirty()) localStorage.setItem(STORE_KEY, JSON.stringify({ places: serialize(true), base: published, savedAt: new Date().toISOString() }));
   else localStorage.removeItem(STORE_KEY);
 }
-function changed() { save(); refresh(); updatePop(); }
+function changed() { save(); refresh(); updatePop(); if (token) { setSync('pending'); scheduleSync(); } else setSync('local'); }
+
+// ---------- three-way merge (base = last synced repo copy, ours = this device, theirs = repo now) ----------
+function toMaps(p) {
+  const regions = new Map(), cs = new Map(), ph = new Map();
+  for (const st of ['visited', 'upcoming']) {
+    for (const n of p[st].countries) regions.set('country:' + n, { cmp: st, val: st });
+    for (const n of p[st].us_states) regions.set('state:' + n, { cmp: st, val: st });
+  }
+  for (const c of p.cities) { const v = { name: c.name, region: c.region, country: c.country, lat: c.lat, lon: c.lon, status: c.status }; cs.set(cityKey(v), { cmp: JSON.stringify(v), val: v }); }
+  for (const [k, arr] of Object.entries(p.photos)) ph.set(k, { cmp: JSON.stringify(arr.map(x => [photoSrc(k, x), x.caption || ''])), val: arr });
+  return { regions, cs, ph };
+}
+function fromMaps(m) {
+  const out = { visited:{countries:[],us_states:[]}, upcoming:{countries:[],us_states:[]}, cities: [], photos: {} };
+  for (const [k, { val }] of m.regions) { const [kind, ...rest] = k.split(':'); out[val][kind === 'state' ? 'us_states' : 'countries'].push(rest.join(':')); }
+  for (const { val } of m.cs.values()) out.cities.push(val);
+  for (const [k, { val }] of m.ph) out.photos[k] = val.slice(0, MAX_PHOTOS);
+  return canon(out);
+}
+function merge3(base, ours, theirs) {
+  const b = toMaps(base), o = toMaps(ours), t = toMaps(theirs), m = {};
+  for (const cat of ['regions', 'cs', 'ph']) {
+    m[cat] = new Map();
+    for (const k of new Set([...b[cat].keys(), ...o[cat].keys(), ...t[cat].keys()])) {
+      const bv = b[cat].get(k), ov = o[cat].get(k), tv = t[cat].get(k);
+      const pick = (ov?.cmp === bv?.cmp) ? tv : ov;   // unchanged here -> take repo; changed here -> keep ours
+      if (pick) m[cat].set(k, pick);
+    }
+  }
+  return fromMaps(m);
+}
+function countChanges(a, b) {
+  const x = toMaps(a), y = toMaps(b); let n = 0;
+  for (const cat of ['regions', 'cs', 'ph']) for (const k of new Set([...x[cat].keys(), ...y[cat].keys()])) if (x[cat].get(k)?.cmp !== y[cat].get(k)?.cmp) n++;
+  return n;
+}
+const publicForm = p => { const c = JSON.parse(JSON.stringify(p)); for (const [k, arr] of Object.entries(c.photos)) c.photos[k] = arr.map(x => ({ src: photoSrc(k, x), caption: x.caption || '' })); return canon(c); };
+
+// ---------- GitHub autosave (fine-grained token stored on this device only) ----------
+const GH = { owner: 'rohinlengade', repo: 'travel-globe', branch: 'main' };
+const RAW = `https://raw.githubusercontent.com/${GH.owner}/${GH.repo}/${GH.branch}/`;
+const TOKEN_KEY = 'travelglobe.gh.v1';
+let token = (() => { try { return JSON.parse(localStorage.getItem(TOKEN_KEY) || 'null')?.token || null; } catch (e) { return null; } })();
+let syncState = 'local', syncTimer = null, syncing = false, syncAgain = false, retryDelay = 5000, savedAt = 0;
+const API = (p) => `/repos/${GH.owner}/${GH.repo}${p}`;
+async function gh(path, opts = {}, tok = token) {
+  let r;
+  try {
+    r = await fetch('https://api.github.com' + path, { method: opts.method || 'GET', body: opts.body, cache: 'no-store',
+      headers: { Authorization: `Bearer ${tok}`, Accept: opts.accept || 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
+  } catch (e) { const err = new Error('network'); err.offline = true; throw err; }
+  if (!r.ok) {
+    const err = new Error(`GitHub ${r.status}`); err.status = r.status;
+    err.remaining = r.headers.get('x-ratelimit-remaining'); err.reset = r.headers.get('x-ratelimit-reset'); err.retryAfter = r.headers.get('retry-after');
+    try { err.msg = (await r.json()).message || ''; } catch (e) { err.msg = ''; }
+    throw err;
+  }
+  if (opts.raw) return r.text();
+  return r.status === 204 ? null : r.json();
+}
+async function fetchRemote() {
+  if (token) {
+    try { return JSON.parse(await gh(API(`/contents/places.json?ref=${GH.branch}`), { accept: 'application/vnd.github.raw+json', raw: true })); }
+    catch (e) { if (e.status === 404) return {}; console.warn('GitHub read failed, using site copy:', e.message); }
+  }
+  return fetch('places.json?t=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.json() : {}).catch(() => ({}));
+}
+function scheduleSync(ms = 3500) {
+  if (!token) return;
+  clearTimeout(syncTimer); syncTimer = setTimeout(runSync, ms);
+}
+async function runSync() {
+  if (!token) return;
+  if (syncing) { syncAgain = true; return; }
+  if (!isDirty()) { setSync('saved'); return; }
+  syncing = true; setSync('saving');
+  try { await pushOnce(); retryDelay = 5000; }
+  catch (e) {
+    const rate = (e.status === 403 || e.status === 429) && (e.remaining === '0' || e.retryAfter);
+    if (e.status === 401 || (e.status === 403 && !rate) || e.status === 404) { setSync('auth'); console.warn('GitHub save refused:', e.status, e.msg); }
+    else {
+      let wait = retryDelay;
+      if (rate) wait = e.retryAfter ? +e.retryAfter * 1000 : Math.max(5000, (+e.reset || 0) * 1000 - Date.now() + 1000);
+      wait = Math.min(wait, 15 * 60000);
+      setSync('offline'); console.warn('GitHub save will retry in', Math.round(wait / 1000), 's:', e.message);
+      clearTimeout(syncTimer); syncTimer = setTimeout(runSync, wait);
+      retryDelay = Math.min(retryDelay * 2, 5 * 60000);
+    }
+  } finally {
+    syncing = false;
+    if (syncAgain) { syncAgain = false; scheduleSync(1200); }
+  }
+}
+const b64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
+async function pushOnce() {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const head = (await gh(API(`/git/ref/heads/${GH.branch}`))).object.sha;
+    const baseTree = (await gh(API(`/git/commits/${head}`))).tree.sha;
+    const tree = await gh(API(`/git/trees/${baseTree}?recursive=1`));
+    const existing = new Set(tree.tree.filter(e => e.type === 'blob').map(e => e.path));
+    let theirsRaw = {};
+    if (existing.has('places.json')) theirsRaw = JSON.parse(await gh(API(`/contents/places.json?ref=${head}`), { accept: 'application/vnd.github.raw+json', raw: true }));
+    const theirs = canon(normalize(theirsRaw));
+    const snap = pretty(serialize(true));
+    const ours = canon(normalize(JSON.parse(snap), true));
+    const merged = merge3(published, ours, theirs);
+    const pub = publicForm(merged);
+    const json = pretty(pub);
+    const entries = [];
+    if (json !== pretty(theirs) || !existing.has('places.json')) entries.push({ path: 'places.json', mode: '100644', type: 'blob', content: json });
+    const refd = new Set(Object.values(pub.photos).flat().map(x => x.src));
+    for (const [k, arr] of Object.entries(merged.photos)) for (const x of arr) {
+      if (!x.id) continue;
+      const path = photoSrc(k, x); if (existing.has(path)) continue;
+      const blob = await idb.get(x.id).catch(() => null); if (!blob) continue;
+      const sha = (await gh(API('/git/blobs'), { method: 'POST', body: JSON.stringify({ content: await b64(blob), encoding: 'base64' }) })).sha;
+      entries.push({ path, mode: '100644', type: 'blob', sha });
+    }
+    const before = new Set([...Object.values(theirs.photos), ...Object.values(published.photos)].flat().map(x => x.src).filter(Boolean));
+    for (const p of before) if (!refd.has(p) && existing.has(p) && p.startsWith('photos/')) entries.push({ path: p, mode: '100644', type: 'blob', sha: null });
+    if (entries.length) {
+      const n = Math.max(1, countChanges(theirs, pub));
+      const nt = await gh(API('/git/trees'), { method: 'POST', body: JSON.stringify({ base_tree: baseTree, tree: entries }) });
+      const c = await gh(API('/git/commits'), { method: 'POST', body: JSON.stringify({ message: `Update places (${n} change${n > 1 ? 's' : ''})`, tree: nt.sha, parents: [head] }) });
+      try { await gh(API(`/git/refs/heads/${GH.branch}`), { method: 'PATCH', body: JSON.stringify({ sha: c.sha, force: false }) }); }
+      catch (e) { if (e.status === 422 || e.status === 409) { await new Promise(r => setTimeout(r, 400 * (attempt + 1))); continue; } throw e; }
+    }
+    published = canon(pub);
+    const now = pretty(serialize(true));
+    if (now === snap) { if (pretty(merged) !== pretty(ours)) await applyPlaces(merged); }
+    else await applyPlaces(merge3(ours, canon(normalize(JSON.parse(now), true)), merged)); // edits made while saving
+    save(); refresh(); updatePop();
+    if (isDirty()) { setSync('pending'); scheduleSync(1200); } else { savedAt = Date.now(); setSync('saved'); }
+    return;
+  }
+  const e = new Error('ref kept moving'); throw e;
+}
+function setSync(st) {
+  syncState = st;
+  const el = $('#syncChip'); if (!el) return;
+  const map = {
+    local: ['Not connected · saved on this device', 'n'], pending: ['Unsaved changes', 'u'], saving: ['Saving…', 'u pulse'],
+    saved: ['Saved', 'v'], offline: ['Offline · will retry', 'u'], auth: ['GitHub token problem · reconnect', 'x'],
+  };
+  const [txt, dot] = map[st] || map.local;
+  el.innerHTML = `<i class="dot ${dot}"></i><span>${txt}</span>`;
+  el.dataset.state = st;
+  const show = editing || st === 'saving' || st === 'offline' || st === 'auth' || st === 'pending' || (st === 'local' && isDirty()) || (st === 'saved' && Date.now() - savedAt < 4000);
+  el.classList.toggle('hidden', !show);
+  if (st === 'saved' && !editing) setTimeout(() => { if (syncState === 'saved' && !editing) el.classList.add('hidden'); }, 4200);
+}
+addEventListener('online', () => { if (token && isDirty()) scheduleSync(500); });
+addEventListener('beforeunload', e => { if (token && (syncing || isDirty())) { e.preventDefault(); e.returnValue = ''; } });
+// published photos may not be on Pages yet right after a save: fall back to the raw file on GitHub
+document.addEventListener('error', e => {
+  const img = e.target; if (!(img instanceof HTMLImageElement) || img.dataset.rawTried) return;
+  const m = (img.getAttribute('src') || '').match(/(?:^|\/)(photos\/.+)$/); if (!m || img.src.startsWith(RAW)) return;
+  img.dataset.rawTried = '1'; img.src = RAW + m[1];
+}, true);
 
 function setRegionStatus(f, st) {
   if (st === 'clear') status.delete(f.id); else { status.delete(f.id); status.set(f.id, st); }
@@ -462,7 +625,7 @@ $('#popCover').addEventListener('click', () => selected && openLightbox(selected
 // ---------- UI ----------
 const hint = $('#hint');
 function setEditing(on) {
-  editing = on; $('#editBtn').setAttribute('aria-pressed', on);
+  editing = on; $('#editBtn').setAttribute('aria-pressed', on); setSync(syncState); $('#exportBtn').classList.toggle('hidden', !(isDirty() && !token) && !editing);
   hint.classList.toggle('edit', on);
   if (on) loadCities();
   updateHint(); updatePop(); dirty = true;
@@ -501,7 +664,7 @@ function refresh() {
   upList.slice(0, maxChips).forEach(p => { const b = document.createElement('button'); b.className = 'chip'; b.textContent = p.name; b.onclick = () => goTo(p); chips.appendChild(b); });
   if (upList.length > maxChips) { const b = document.createElement('button'); b.className = 'chip'; b.textContent = '+' + (upList.length - maxChips); b.onclick = toggleLists; chips.appendChild(b); }
   renderLists();
-  $('#exportBtn').classList.toggle('hidden', !isDirty());
+  $('#exportBtn').classList.toggle('hidden', !(isDirty() && !token) && !editing);
   updateHint(); dirty = true;
 }
 function renderLists() {
@@ -724,7 +887,7 @@ $('#copy').addEventListener('click', async () => {
 });
 $('#discard').addEventListener('click', async () => {
   if (!confirm('Discard edits and photos saved in this browser and go back to the published places.json?')) return;
-  localStorage.removeItem(STORE_KEY); await applyPlaces(published); gcPhotos(); modal.classList.add('hidden'); closePop(); toast('Back to published places');
+  clearTimeout(syncTimer); localStorage.removeItem(STORE_KEY); await applyPlaces(published); gcPhotos(); modal.classList.add('hidden'); closePop(); setSync(token ? 'saved' : 'local'); toast('Back to the saved places');
 });
 
 let toastT;
@@ -751,6 +914,48 @@ $('#scrub').addEventListener('input', e => { timeOffset = +e.target.value; updat
 $('#nowBtn').addEventListener('click', () => { timeOffset = 0; $('#scrub').value = 0; updateSky(); dirty = true; $('#clock').classList.remove('open'); });
 setInterval(() => { updateSky(); dirty = true; }, 30000);
 
+// ---------- connect GitHub dialog ----------
+const ghModal = $('#ghModal');
+function openGh() {
+  ghModal.classList.remove('hidden');
+  $('#ghConnected').classList.toggle('hidden', !token); $('#ghForm').classList.toggle('hidden', !!token);
+  $('#ghMsg').textContent = ''; $('#ghToken').value = '';
+  if (!token) setTimeout(() => $('#ghToken').focus(), 50);
+}
+$('#syncChip').addEventListener('click', openGh);
+$('#ghOpen').addEventListener('click', () => { modal.classList.add('hidden'); openGh(); });
+$('#ghClose').addEventListener('click', () => ghModal.classList.add('hidden'));
+$('#ghClose2').addEventListener('click', () => ghModal.classList.add('hidden'));
+ghModal.addEventListener('click', e => { if (e.target === ghModal) ghModal.classList.add('hidden'); });
+$('#ghForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const t = $('#ghToken').value.trim(), msg = $('#ghMsg'), btn = $('#ghConnect');
+  if (!/^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$/.test(t)) { msg.textContent = 'That doesn’t look like a GitHub token (it should start with github_pat_).'; return; }
+  btn.disabled = true; msg.textContent = 'Checking…';
+  try {
+    const repo = await gh(API(''), {}, t);
+    if (repo.permissions && repo.permissions.push === false) throw Object.assign(new Error('no push'), { status: 403 });
+    // prove Contents: write by creating a tiny unattached blob (harmless; never referenced)
+    await gh(API('/git/blobs'), { method: 'POST', body: JSON.stringify({ content: 'travel-globe token check', encoding: 'utf-8' }) }, t);
+    token = t; localStorage.setItem(TOKEN_KEY, JSON.stringify({ token: t, connectedAt: new Date().toISOString() }));
+    $('#ghToken').value = ''; ghModal.classList.add('hidden'); toast('Connected · edits now save to GitHub');
+    const fresh = canon(normalize(await fetchRemote()));
+    const ours = canon(normalize(serialize(true), true));
+    await applyPlaces(merge3(published, ours, fresh)); published = fresh; save(); refresh();
+    if (isDirty()) { setSync('pending'); scheduleSync(800); } else { savedAt = Date.now(); setSync('saved'); }
+  } catch (err) {
+    msg.textContent = err.offline ? 'Couldn’t reach GitHub. Check your connection.'
+      : err.status === 401 ? 'GitHub rejected that token (expired or mistyped).'
+      : err.status === 404 ? 'This token can’t see rohinlengade/travel-globe. Add the repo under “Repository access”.'
+      : err.status === 403 ? 'The token needs Contents: Read and write on travel-globe.'
+      : 'Couldn’t verify the token (' + err.message + ').';
+  } finally { btn.disabled = false; }
+});
+$('#ghDisconnect').addEventListener('click', () => {
+  token = null; localStorage.removeItem(TOKEN_KEY); clearTimeout(syncTimer);
+  ghModal.classList.add('hidden'); save(); setSync('local'); refresh(); toast('Disconnected · edits stay on this device');
+});
+
 // ---------- boot ----------
 Earth.init($('#earth'));
 Earth.start(innerWidth >= 860, () => { dirty = true; });
@@ -761,6 +966,6 @@ load().then(() => { setEditing(false); dirty = true; requestAnimationFrame(frame
 window.__tg = {
   hit: (x, y) => hit(x, y)?.name || null,
   project: name => { const f = features.find(f => f.name === name); if (f) return proj(f.anchor); const c = [...cities.values()].find(c => c.name === name); return c ? proj([c.lon, c.lat]) : null; },
-  status: () => serialize(), setRot: (r, z) => { rot = r; if (z) zoom = z; dirty = true; }, buildZip, citiesLoaded: () => !!cityData, earth: () => ({ ok: Earth.ok, ready: Earth.ready }), setTime: m => { timeOffset = m; updateSky(); dirty = true; }, sunAt: () => Earth.subsolar(simNow()),
+  status: () => serialize(), setRot: (r, z) => { rot = r; if (z) zoom = z; dirty = true; }, buildZip, citiesLoaded: () => !!cityData, earth: () => ({ ok: Earth.ok, ready: Earth.ready }), sync: () => syncState, dirty: () => isDirty(), syncNow: () => runSync(), setTime: m => { timeOffset = m; updateSky(); dirty = true; }, sunAt: () => Earth.subsolar(simNow()),
 };
 })();

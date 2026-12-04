@@ -19,7 +19,8 @@
 
 <header class="top">
   <div class="brandwrap"><div class="brand">atlas <span>/ rohin</span></div>
-    <div class="clock" id="clock"><button class="pill" id="clockBtn" title="Live day & night. Click to scrub time"></button><div class="scrubber glass"><input type="range" id="scrub" min="-720" max="720" step="10" value="0" aria-label="Shift time"><button id="nowBtn">Now</button></div></div></div>
+    <div class="clock" id="clock"><button class="pill" id="clockBtn" title="Live day & night. Click to scrub time"></button><div class="scrubber glass"><input type="range" id="scrub" min="-720" max="720" step="10" value="0" aria-label="Shift time"><button id="nowBtn">Now</button></div></div>
+    <button class="pill sync hidden" id="syncChip" title="Saving to GitHub"></button></div>
   <div class="legend pill" role="tablist" aria-label="Filter">
     <button data-filter="visited"><i class="dot v"></i>Visited</button>
     <button data-filter="upcoming"><i class="dot u"></i>Upcoming</button>
@@ -72,6 +73,7 @@
       <button class="btn primary" id="dl">Download .zip</button>
       <button class="btn" id="copy">Copy places.json</button>
       <span class="grow"></span>
+      <button class="btn ghost" id="ghOpen">GitHub sync…</button>
       <button class="btn ghost" id="discard">Discard local edits</button>
       <button class="btn ghost" id="close">Close</button>
     </div>
@@ -93,6 +95,28 @@
   <button class="lb-nav next" id="lbNext" aria-label="Next">›</button>
   <div class="lb-meta"><span id="lbName"></span><span id="lbCount"></span></div>
   <div class="lb-strip" id="lbStrip"></div>
+</div>
+<div class="modal hidden" id="ghModal">
+  <div class="sheet glass">
+    <h3>Save edits to GitHub</h3>
+    <div id="ghForm-wrap">
+    <form id="ghForm" autocomplete="off">
+      <p>Connect once per device. Every change then saves automatically to <code>rohinlengade/travel-globe</code>, so it shows up everywhere.</p>
+      <ol class="steps">
+        <li><a href="https://github.com/settings/personal-access-tokens/new?name=Travel%20Globe%20autosave&description=Lets%20rohinlengade.github.io%2Ftravel-globe%20save%20edits%20to%20the%20travel-globe%20repo&expires_in=366&contents=write" target="_blank" rel="noopener">Create a fine-grained token ↗</a> (name, expiry and <b>Contents: Read and write</b> are pre-filled).</li>
+        <li>Under <b>Repository access</b> choose <b>Only select repositories</b> → <b>travel-globe</b>, then <b>Generate token</b>.</li>
+        <li>Copy the token (starts with <code>github_pat_</code>) and paste it below.</li>
+      </ol>
+      <input id="ghToken" type="password" placeholder="github_pat_…" spellcheck="false" autocomplete="off">
+      <p class="fine">The token is stored only in this browser (localStorage) and is sent only to api.github.com.</p>
+      <div class="row"><span id="ghMsg" class="msg grow"></span><button type="button" class="btn ghost" id="ghClose">Cancel</button><button class="btn primary" id="ghConnect">Connect</button></div>
+    </form>
+    </div>
+    <div id="ghConnected" class="hidden">
+      <p>Connected. Changes on this device save to <code>rohinlengade/travel-globe</code> a few seconds after your last edit. The token stays in this browser only.</p>
+      <div class="row"><span class="grow"></span><button class="btn ghost" id="ghDisconnect">Disconnect</button><button class="btn primary" id="ghClose2">Done</button></div>
+    </div>
+  </div>
 </div>
 <div class="toast hidden" id="toast"></div>
 

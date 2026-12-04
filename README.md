@@ -16,7 +16,44 @@ It's a static site with no build step: plain HTML, CSS and JS, with d3, topojson
 
 ## Updating my places
 
-`places.json` is the source of truth for the public site. Every key is optional, so older files with only `visited`/`upcoming` still work.
+Edits save to this repo **automatically** once a device is connected to GitHub. `places.json` (plus `photos/`) is the source of truth.
+
+### One-time setup per device (about a minute)
+
+1. Open [this pre-filled token link](https://github.com/settings/personal-access-tokens/new?name=Travel%20Globe%20autosave&description=Lets%20rohinlengade.github.io%2Ftravel-globe%20save%20edits%20to%20the%20travel-globe%20repo&expires_in=366&contents=write). It fills in the name, a 366-day expiry and **Repository permissions → Contents: Read and write** (Metadata: Read is added automatically).
+2. Under **Repository access** pick **Only select repositories → `rohinlengade/travel-globe`**, then click **Generate token** and copy it (`github_pat_…`).
+3. On the site click **Edit**, then the **Not connected** chip (or **Export → GitHub sync…**), paste the token and click **Connect**.
+
+The site checks the token: it must be able to read the repo and write contents. The token is stored only in that browser's localStorage and is only ever sent to `api.github.com`. It is never committed or logged. **Disconnect** in the same dialog removes it. You can use one token on several devices, or make one per device. You can revoke it any time on GitHub under *Settings → Developer settings → Fine-grained tokens*.
+
+### How autosave works
+
+- Every change saves on its own: place status, cities, photos added, removed or reordered, captions and the cover. About 3.5 s after your last edit, the site makes **one commit** (`Update places (n changes)`) with `places.json` and any added or removed files under `photos/`, using the GitHub Git Data API (blobs → tree → commit → ref).
+- Status chip: *Saving…* → *Saved*. *Offline · will retry* means it's waiting on the network or a rate limit, with backoff and a retry when you come back online. *Not connected · saved on this device* means you haven't connected yet. If you close the tab with unsaved changes, the browser warns you.
+- Two devices: if the repo changed since you opened the page (say, another device saved), the site fetches the latest copy and merges per place. Your edits win only for the places you changed. Then it retries the commit.
+- On open, a connected device reads `places.json` straight from the GitHub API, so it sees the latest even before GitHub Pages rebuilds. Visitors get the Pages copy (cache-busted). Newly saved photos fall back to `raw.githubusercontent.com` until Pages catches up.
+- Visitors without a token can look but not save: anything they click stays in their own browser.
+- Because the site commits to `main`, run `git pull` in your local clone before editing files by hand.
+
+### Manual backup / no token
+
+**Export → Download .zip** still gives you `places.json` plus `photos/`. You can keep it as a backup, or unzip it into the repo and push by hand:
+
+```bash
+git add -A && git commit -m "Update places" && git push
+```
+
+> ⚠️ **This repo is public, so every saved photo is public.** Re-encoding in the browser drops EXIF data, including GPS.
+
+### Places, cities and photos on the site
+
+- Turn on **Edit**, click a country or US state (or use **Search**) and pick *Visited*, *Upcoming* or *Clear*.
+- **Cities (optional):** search for a city by name, or use **＋ City** on a state or country to search inside it. Marking a city also marks its state (US) or country if that region is unmarked. Visited outranks Upcoming, and a region is never downgraded.
+- **Photos (optional):** **▣ Photos** takes up to 5 images per place. They're resized in the browser to 1600px JPEGs. You can add captions, reorder them, and use ★ to set the cover. In view mode, **Photos ›** opens the gallery.
+
+### places.json format
+
+Every key is optional, so older files with only `visited`/`upcoming` still work.
 
 ```json
 {
@@ -30,23 +67,6 @@ It's a static site with no build step: plain HTML, CSS and JS, with d3, topojson
   }
 }
 ```
-
-### Easiest: edit on the site, then export
-
-1. Open the site and turn on **Edit**.
-2. Click a country or US state, or use **Search**, and pick *Visited*, *Upcoming* or *Clear*.
-3. **Cities (optional):** search for a city by name, or click a state or country and choose **＋ City** to search cities inside it. Set it to *Visited* / *Upcoming*, or *Remove* it. Marking a city also marks its state (US) or country if that region is unmarked. Visited outranks Upcoming, and a region is never downgraded.
-4. **Photos (optional):** in the pill choose **▣ Photos** and drop in up to **5** images per place (country, state or city). They are resized in the browser (1600px long edge, JPEG). You can add a caption to each, reorder them, and use ★ to set the cover (the first photo). In view mode, clicking a place with photos shows its cover and a **Photos ›** button that opens the gallery (arrow keys or swipe).
-5. Edits are kept in that browser only: the place list in localStorage, the photos in IndexedDB. Click **Export → Download .zip**.
-6. Unzip it into this repo, replacing `places.json` and the whole `photos/` folder, then push:
-
-```bash
-git add -A && git commit -m "Update places" && git push
-```
-
-GitHub Pages redeploys in a minute or so. Once your browser edits are published they match `places.json` and the Export button disappears. Use **Discard local edits** in the Export dialog to drop browser-only changes.
-
-> ⚠️ **This repo is public, so any photo you publish is public.** Strip anything private before exporting. JPEG re-encoding in the browser also drops EXIF data, including GPS.
 
 ### Editing by hand
 
