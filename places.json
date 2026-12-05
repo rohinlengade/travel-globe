@@ -94,6 +94,14 @@
       "status": "visited"
     },
     {
+      "name": "Chicago",
+      "region": "Illinois",
+      "country": "United States",
+      "lat": 41.85,
+      "lon": -87.65,
+      "status": "visited"
+    },
+    {
       "name": "Indianapolis",
       "region": "Indiana",
       "country": "United States",
