@@ -118,6 +118,22 @@
       "status": "visited"
     },
     {
+      "name": "Knoxville",
+      "region": "Tennessee",
+      "country": "United States",
+      "lat": 35.961,
+      "lon": -83.921,
+      "status": "visited"
+    },
+    {
+      "name": "Nashville",
+      "region": "Tennessee",
+      "country": "United States",
+      "lat": 36.166,
+      "lon": -86.784,
+      "status": "visited"
+    },
+    {
       "name": "Dallas",
       "region": "Texas",
       "country": "United States",
