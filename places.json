@@ -102,6 +102,22 @@
       "status": "visited"
     },
     {
+      "name": "Ann Arbor",
+      "region": "Michigan",
+      "country": "United States",
+      "lat": 42.278,
+      "lon": -83.741,
+      "status": "visited"
+    },
+    {
+      "name": "Detroit",
+      "region": "Michigan",
+      "country": "United States",
+      "lat": 42.331,
+      "lon": -83.046,
+      "status": "visited"
+    },
+    {
       "name": "Kansas City",
       "region": "Missouri",
       "country": "United States",
