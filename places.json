@@ -260,6 +260,14 @@
       "lat": 37.778,
       "lon": -81.188,
       "status": "visited"
+    },
+    {
+      "name": "Eau Claire",
+      "region": "Wisconsin",
+      "country": "United States",
+      "lat": 44.811,
+      "lon": -91.498,
+      "status": "visited"
     }
   ],
   "photos": {
