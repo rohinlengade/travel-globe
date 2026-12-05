@@ -1,6 +1,8 @@
 {
   "visited": {
-    "countries": [],
+    "countries": [
+      "United Kingdom"
+    ],
     "us_states": [
       "Arizona",
       "California",
