@@ -38,6 +38,38 @@
   },
   "cities": [
     {
+      "name": "Los Angeles",
+      "region": "California",
+      "country": "United States",
+      "lat": 34.052,
+      "lon": -118.244,
+      "status": "visited"
+    },
+    {
+      "name": "San Diego",
+      "region": "California",
+      "country": "United States",
+      "lat": 32.716,
+      "lon": -117.165,
+      "status": "visited"
+    },
+    {
+      "name": "San Francisco",
+      "region": "California",
+      "country": "United States",
+      "lat": 37.775,
+      "lon": -122.419,
+      "status": "visited"
+    },
+    {
+      "name": "San Jose",
+      "region": "California",
+      "country": "United States",
+      "lat": 37.339,
+      "lon": -121.895,
+      "status": "visited"
+    },
+    {
       "name": "Washington",
       "region": "District of Columbia",
       "country": "United States",
