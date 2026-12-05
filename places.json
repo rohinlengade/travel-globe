@@ -38,6 +38,14 @@
   },
   "cities": [
     {
+      "name": "Flagstaff",
+      "region": "Arizona",
+      "country": "United States",
+      "lat": 35.198,
+      "lon": -111.651,
+      "status": "visited"
+    },
+    {
       "name": "Los Angeles",
       "region": "California",
       "country": "United States",
