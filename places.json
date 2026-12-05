@@ -10,6 +10,7 @@
     "us_states": [
       "Arizona",
       "California",
+      "District of Columbia",
       "Hawaii",
       "Illinois",
       "Indiana",
@@ -35,7 +36,16 @@
       "Alaska"
     ]
   },
-  "cities": [],
+  "cities": [
+    {
+      "name": "Washington",
+      "region": "District of Columbia",
+      "country": "United States",
+      "lat": 38.895,
+      "lon": -77.036,
+      "status": "visited"
+    }
+  ],
   "photos": {
     "country:United Kingdom": [
       {
