@@ -84,6 +84,14 @@
       "lat": 38.895,
       "lon": -77.036,
       "status": "visited"
+    },
+    {
+      "name": "Las Vegas",
+      "region": "Nevada",
+      "country": "United States",
+      "lat": 36.175,
+      "lon": -115.137,
+      "status": "visited"
     }
   ],
   "photos": {
