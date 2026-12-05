@@ -36,5 +36,12 @@
     ]
   },
   "cities": [],
-  "photos": {}
+  "photos": {
+    "state:Arizona": [
+      {
+        "src": "photos/state-arizona/yczw1lyqhd25.jpg",
+        "caption": ""
+      }
+    ]
+  }
 }
