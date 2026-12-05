@@ -5,7 +5,7 @@ The Earth is drawn like Apple's globe wallpaper: real NASA imagery with a live d
 
 **Live:** https://rohinlengade.github.io/travel-globe/
 
-It's a static site with no build step: plain HTML, CSS and JS, with d3, topojson-client and JSZip vendored in `vendor/`, the map and city data in `data/`, and the Earth textures in `textures/`.
+It's a static site with no build step: plain HTML, CSS and JS, with d3, topojson-client, JSZip and the UI fonts vendored in `vendor/`, the map and city data in `data/`, and the Earth textures in `textures/`.
 
 ## Day & night
 
@@ -93,3 +93,4 @@ python3 -m http.server 8000   # then open http://localhost:8000
 - US states: [us-atlas](https://github.com/topojson/us-atlas), from the US Census Bureau (public domain).
 - Cities: [GeoNames](https://www.geonames.org/) `cities15000` (~34k cities with population ≥ 15,000), trimmed to name, region, country, lat/lon and population in `data/cities.json`. Licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with attribution shown in the search panel. The file is only loaded when you turn on Edit or open Search.
 - [JSZip](https://stuk.github.io/jszip/) 3.10.1, MIT (dual MIT/GPLv3). [d3](https://d3js.org/) and [topojson-client](https://github.com/topojson/topojson-client), ISC.
+- Fonts are self-hosted in `vendor/fonts/` (latin + latin-extended woff2, no runtime request to Google Fonts). [Special Elite](https://fonts.google.com/specimen/Special+Elite) by Astigmatic (Brian J. Bonislawsky) is used for the title, stat numbers and dialog headings, and is licensed under [Apache 2.0](vendor/fonts/LICENSE-SpecialElite.txt). [Courier Prime](https://github.com/quoteunquoteapps/CourierPrime) by Alan Dague-Greene / Quote-Unquote Apps is used for the rest of the UI, and is licensed under the [SIL Open Font License 1.1](vendor/fonts/OFL-CourierPrime.txt).
