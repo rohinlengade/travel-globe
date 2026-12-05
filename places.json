@@ -102,6 +102,14 @@
       "status": "visited"
     },
     {
+      "name": "Kansas City",
+      "region": "Missouri",
+      "country": "United States",
+      "lat": 39.1,
+      "lon": -94.579,
+      "status": "visited"
+    },
+    {
       "name": "Las Vegas",
       "region": "Nevada",
       "country": "United States",
