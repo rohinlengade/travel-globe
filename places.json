@@ -2,8 +2,10 @@
   "visited": {
     "countries": [],
     "us_states": [
+      "Arizona",
       "California",
-      "Nevada"
+      "Nevada",
+      "Utah"
     ]
   },
   "upcoming": {
