@@ -172,6 +172,14 @@
       "lat": 37.104,
       "lon": -113.584,
       "status": "visited"
+    },
+    {
+      "name": "Beckley",
+      "region": "West Virginia",
+      "country": "United States",
+      "lat": 37.778,
+      "lon": -81.188,
+      "status": "visited"
     }
   ],
   "photos": {
