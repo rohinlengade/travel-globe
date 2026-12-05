@@ -24,7 +24,9 @@
   },
   "upcoming": {
     "countries": [],
-    "us_states": []
+    "us_states": [
+      "Alaska"
+    ]
   },
   "cities": [],
   "photos": {}
