@@ -61,19 +61,22 @@ async function load() {
   stateBorders = topojson.mesh(us, us.objects.states, (a, b) => a !== b);
   for (const f of countries) if (f.properties.name !== 'United States') add(f, 'country');
   for (const f of topojson.feature(us, us.objects.states).features) add(f, 'state');
-  published = canon(normalize(pub));
-  let local = null;
-  try { local = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { local = null; }
-  if (local && local.places) {
-    // merge unsynced edits from this device with whatever is in the repo now
-    const ours = canon(normalize(local.places, true));
-    const base = local.base ? canon(normalize(local.base)) : published;
-    await applyPlaces(merge3(base, ours, published));
-    if (!isDirty()) { localStorage.removeItem(STORE_KEY); await applyPlaces(published); }
-    else { save(); scheduleSync(1500); }
-  } else await applyPlaces(published);
-  setSync(token ? 'saved' : 'local');
+  const remote = pub;   // null when GitHub/Pages could not be read at all
+  remoteOk = !!remote;
+  published = remote ? canon(normalize(remote)) : (readRemoteCache() || canon(normalize({})));
+  if (remote) writeRemoteCache(published);
+  const local = readLocal();
+  if (local && countPending(local.pending)) {
+    // the repo is the source of truth; only this device's genuinely unsynced edits are layered on top
+    pendingMeta = metaOf(local.pending);
+    await applyPlaces(applyPending(published, local.pending));
+    if (!isDirty()) { localStorage.removeItem(STORE_KEY); pendingMeta = {}; await applyPlaces(published); }
+    else { save(); if (token && remoteOk) scheduleSync(1500); }
+  } else { localStorage.removeItem(STORE_KEY); await applyPlaces(published); }
+  if (!remoteOk) { setSync('offline'); scheduleRemoteRetry(); }
+  if (remoteOk) setSync(token ? 'saved' : 'local');
   gcPhotos();
+  if (!token && countPending(readLocal()?.pending) && oldestPending() < Date.now() - 30 * 60000 && Date.now() > snoozeUntil()) askPending('load');
 }
 function add(f, kind) {
   const name = f.properties.name;
@@ -150,9 +153,49 @@ function serialize(local = false) {
 }
 const pretty = o => JSON.stringify(o, null, 2) + '\n';
 const isDirty = () => published && pretty(serialize()) !== pretty(published);
+// ----- local persistence = a queue of pending changes (not a snapshot), each with the time it was made -----
+const STORE_V = 2, REMOTE_KEY = 'travelglobe.remote.v1', SNOOZE_KEY = 'travelglobe.snooze.v1';
+let pendingMeta = {}, remoteOk = true;
+const PCATS = ['regions', 'cs', 'ph'];
+function computePending(base, oursPlaces, when = Date.now()) {
+  const b = toMaps(base), o = toMaps(oursPlaces), out = { regions: {}, cs: {}, ph: {} };
+  for (const cat of PCATS) for (const k of new Set([...b[cat].keys(), ...o[cat].keys()])) {
+    const bv = b[cat].get(k), ov = o[cat].get(k);
+    if (bv?.cmp === ov?.cmp) continue;
+    const prev = pendingMeta[cat + '|' + k], cmp = ov ? ov.cmp : null;
+    out[cat][k] = { v: ov ? ov.val : null, cmp, t: prev && prev.cmp === cmp ? prev.t : when };
+  }
+  return out;
+}
+function applyPending(pubPlaces, pend) {
+  const t = toMaps(pubPlaces);
+  for (const cat of PCATS) for (const [k, e] of Object.entries(pend[cat] || {})) {
+    if (e.v === null) t[cat].delete(k);
+    else if (t[cat].get(k)?.cmp !== e.cmp) t[cat].set(k, { cmp: e.cmp, val: e.v });
+  }
+  return fromMaps(t);
+}
+const countPending = p => p ? PCATS.reduce((n, c) => n + Object.keys(p[c] || {}).length, 0) : 0;
+const metaOf = p => { const m = {}; for (const c of PCATS) for (const [k, e] of Object.entries(p[c] || {})) m[c + '|' + k] = { cmp: e.cmp, t: e.t }; return m; };
+const oldestPending = () => { const ts = Object.values(pendingMeta).map(m => m.t); return ts.length ? Math.min(...ts) : Infinity; };
+function readLocal() {
+  let raw = null; try { raw = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { raw = null; }
+  if (!raw) return null;
+  if (raw.v === STORE_V && raw.pending) return raw;
+  if (raw.places) { // v1 snapshot -> pending queue (everything that differed from the repo copy it was based on)
+    const base = raw.base ? canon(normalize(raw.base)) : canon(normalize({}));
+    const when = Date.parse(raw.savedAt) || Date.now();
+    return { v: STORE_V, pending: computePending(base, canon(normalize(raw.places, true)), when), base, savedAt: raw.savedAt };
+  }
+  return null;
+}
+function readRemoteCache() { try { const r = JSON.parse(localStorage.getItem(REMOTE_KEY) || 'null'); return r?.places ? canon(normalize(r.places)) : null; } catch (e) { return null; } }
+function writeRemoteCache(p) { try { localStorage.setItem(REMOTE_KEY, JSON.stringify({ places: p, at: Date.now() })); } catch (e) { /* quota */ } }
+const snoozeUntil = () => +localStorage.getItem(SNOOZE_KEY) || 0;
 function save() {
-  if (isDirty()) localStorage.setItem(STORE_KEY, JSON.stringify({ places: serialize(true), base: published, savedAt: new Date().toISOString() }));
-  else localStorage.removeItem(STORE_KEY);
+  const pend = computePending(published, serialize(true));
+  if (countPending(pend)) { pendingMeta = metaOf(pend); localStorage.setItem(STORE_KEY, JSON.stringify({ v: STORE_V, pending: pend, base: published, savedAt: new Date().toISOString() })); }
+  else { pendingMeta = {}; localStorage.removeItem(STORE_KEY); }
 }
 function changed() { save(); refresh(); updatePop(); if (token) { setSync('pending'); scheduleSync(); } else setSync('local'); }
 
@@ -197,14 +240,17 @@ const publicForm = p => { const c = JSON.parse(JSON.stringify(p)); for (const [k
 const GH = { owner: 'rohinlengade', repo: 'travel-globe', branch: 'main' };
 const RAW = `https://raw.githubusercontent.com/${GH.owner}/${GH.repo}/${GH.branch}/`;
 const TOKEN_KEY = 'travelglobe.gh.v1';
-let token = (() => { try { return JSON.parse(localStorage.getItem(TOKEN_KEY) || 'null')?.token || null; } catch (e) { return null; } })();
+const tokenRec = (() => { try { return JSON.parse(localStorage.getItem(TOKEN_KEY) || 'null') || {}; } catch (e) { return {}; } })();
+let token = tokenRec.token || null, authScheme = tokenRec.scheme === 'token' ? 'token' : 'Bearer';
+// pasted text -> bare token: drops spaces/newlines/zero-width characters and a leading "Bearer"/"token"/quotes
+const cleanToken = raw => { const m = String(raw || '').replace(/[\s\u200b-\u200d\u2060\ufeff"'`]/g, '').match(/(github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})/); return m ? m[1] : ''; };
 let syncState = 'local', syncTimer = null, syncing = false, syncAgain = false, retryDelay = 5000, savedAt = 0;
 const API = (p) => `/repos/${GH.owner}/${GH.repo}${p}`;
-async function gh(path, opts = {}, tok = token) {
+async function gh(path, opts = {}, tok = token, scheme = authScheme) {
   let r;
   try {
     r = await fetch('https://api.github.com' + path, { method: opts.method || 'GET', body: opts.body, cache: 'no-store',
-      headers: { Authorization: `Bearer ${tok}`, Accept: opts.accept || 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
+      headers: { Authorization: `${scheme} ${tok}`, Accept: opts.accept || 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
   } catch (e) { const err = new Error('network'); err.offline = true; throw err; }
   if (!r.ok) {
     const err = new Error(`GitHub ${r.status}`); err.status = r.status;
@@ -215,13 +261,48 @@ async function gh(path, opts = {}, tok = token) {
   if (opts.raw) return r.text();
   return r.status === 204 ? null : r.json();
 }
+// Newest committed places.json, bypassing GitHub Pages (whose builds lag or fail after rapid commits).
+// Returns the parsed object, {} if the file doesn't exist yet, or null if nothing could be read.
 async function fetchRemote() {
-  if (token) {
-    try { return JSON.parse(await gh(API(`/contents/places.json?ref=${GH.branch}`), { accept: 'application/vnd.github.raw+json', raw: true })); }
-    catch (e) { if (e.status === 404) return {}; console.warn('GitHub read failed, using site copy:', e.message); }
-  }
-  return fetch('places.json?t=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.json() : {}).catch(() => ({}));
+  const J = async r => { if (r.status === 404) return {}; if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
+  const tries = [];
+  if (token) tries.push(async () => { try { return JSON.parse(await gh(API(`/contents/places.json?ref=${GH.branch}`), { accept: 'application/vnd.github.raw+json', raw: true })); } catch (e) { if (e.status === 404) return {}; throw e; } });
+  tries.push(() => fetch(`${RAW}places.json?t=${Date.now()}`, { cache: 'no-store' }).then(J));                       // raw CDN, unique URL = always fresh, no rate limit
+  tries.push(() => fetch(`https://api.github.com${API(`/contents/places.json?ref=${GH.branch}`)}`, { cache: 'no-store', headers: { Accept: 'application/vnd.github.raw+json' } }).then(J)); // unauthenticated API (60/h/IP)
+  // the Pages copy is only a last resort for a first visit: it can be many minutes (or failed builds) behind, so never prefer it over what we last read from GitHub
+  tries.push(() => { if (readRemoteCache()) throw new Error('using last copy read from GitHub'); return fetch('places.json?t=' + Date.now(), { cache: 'no-store' }).then(J); });
+  for (const t of tries) { try { return await t(); } catch (e) { console.warn('places.json source failed:', e.message); } }
+  return null;
 }
+// pick up what other devices saved: on load, when the tab comes back, and after being offline
+let lastRemoteCheck = Date.now(), refreshing = false, remoteRetryT = null;
+async function refreshRemote(force = false) {
+  if (refreshing || syncing || !published) return;
+  if (!force && Date.now() - lastRemoteCheck < 20000) return;
+  if (!phModal.classList.contains('hidden') || !lb.classList.contains('hidden') || !ghModal.classList.contains('hidden') || !$('#pendModal').classList.contains('hidden')) return;
+  if (addOpen && document.activeElement === $('#popQ')) return;
+  refreshing = true; lastRemoteCheck = Date.now();
+  try {
+    const raw = await fetchRemote();
+    if (!raw) { remoteOk = false; if (token) setSync('offline'); scheduleRemoteRetry(); return; }
+    const fresh = canon(normalize(raw)); writeRemoteCache(fresh);
+    const was = remoteOk; remoteOk = true;
+    if (pretty(fresh) !== pretty(published)) {
+      const ours = canon(normalize(serialize(true), true));
+      const merged = merge3(published, ours, fresh);
+      published = fresh;
+      await applyPlaces(merged); save(); refresh(); if (selected) updatePop();
+      if (token && isDirty()) { setSync('pending'); scheduleSync(800); } else setSync(token ? 'saved' : 'local');
+      toast('Updated from GitHub');
+    } else if (!was) { published = fresh; if (token && isDirty()) scheduleSync(800); setSync(token ? 'saved' : 'local'); }
+  } finally { refreshing = false; }
+}
+function scheduleRemoteRetry() { clearTimeout(remoteRetryT); remoteRetryT = setTimeout(() => refreshRemote(true), 15000); }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshRemote(); });
+addEventListener('focus', () => refreshRemote());
+addEventListener('pageshow', e => { if (e.persisted) refreshRemote(true); });
+addEventListener('online', () => refreshRemote(true));
+setInterval(() => { if (!document.hidden) refreshRemote(); }, 120000);
 function scheduleSync(ms = 3500) {
   if (!token) return;
   clearTimeout(syncTimer); syncTimer = setTimeout(runSync, ms);
@@ -229,6 +310,7 @@ function scheduleSync(ms = 3500) {
 async function runSync() {
   if (!token) return;
   if (syncing) { syncAgain = true; return; }
+  if (!remoteOk) { setSync('offline'); scheduleRemoteRetry(); return; }
   if (!isDirty()) { setSync('saved'); return; }
   syncing = true; setSync('saving');
   try { await pushOnce(); retryDelay = 5000; }
@@ -326,12 +408,21 @@ function promoteRegion(c) { // a city marks its region too, never downgrading
 function setStatus(p, st) {
   if (p.type === 'region') setRegionStatus(p.f, st);
   else {
-    if (st === 'clear') { cities.delete(p.key); p.pending = true; }
+    if (st === 'clear') return removeCity(p.key, p);
     else {
       const c = cities.get(p.key) || { ...p.c, key: p.key };
       c.status = st; cities.set(p.key, c); p.c = c; p.pending = false; promoteRegion(c);
     }
   }
+  changed();
+}
+
+function removeCity(key, p) {
+  const c = cities.get(key); if (!c) return;
+  const ph = photos.get(key) || [];
+  if (ph.length && !confirm(`Remove ${c.name} and its ${ph.length} photo${ph.length > 1 ? 's' : ''}?`)) return;
+  for (const x of ph) if (x.id) { try { URL.revokeObjectURL(x.url); } catch (e) {} idb.del(x.id).catch(() => {}); }
+  photos.delete(key); cities.delete(key); if (p) p.pending = true;
   changed();
 }
 
@@ -560,7 +651,7 @@ function onHover(e) {
   let extra = '';
   if (p.type === 'region') {
     const cs = citiesIn(p.f);
-    if (cs.length) extra = `<small>${cs.length} ${cs.length === 1 ? 'city' : 'cities'}: ${esc(cs.slice(0, 4).map(c => c.name).join(', '))}${cs.length > 4 ? '…' : ''}</small>`;
+    if (cs.length) extra = `<small>${cs.length} ${cs.length === 1 ? 'city' : 'cities'}: ${esc(cs.slice(0, 6).map(c => c.name).join(', '))}${cs.length > 6 ? ' +' + (cs.length - 6) + ' more' : ''}</small>`;
   }
   if (ph) extra += `<small>${ph.length} photo${ph.length > 1 ? 's' : ''}</small>`;
   const sub = subLabel(p);
@@ -593,7 +684,11 @@ function updatePop() {
   $('#popName').innerHTML = esc(p.name) + (sub ? `<em>${esc(sub)}</em>` : '') + (!editing ? `<em>· ${st ? cap(st) : 'Not yet'}</em>` : '');
   pop.querySelectorAll('[data-set]').forEach(b => b.classList.toggle('on', b.dataset.set === st));
   $('#popClear').textContent = p.type === 'city' ? 'Remove' : 'Clear';
-  $('#popCity').classList.toggle('hidden', p.type !== 'region');
+  const pf = popRegion(p);
+  $('#popCity').classList.toggle('hidden', !pf);
+  $('#popCity').classList.toggle('on', addOpen);
+  if (!editing && addOpen) addOpen = false;
+  renderPopCities(); renderPopAdd();
   $('#popPhotos').textContent = `▣ Photos${ph.length ? ' ' + ph.length : ''}`;
   $('#popPhotos').disabled = p.type === 'city' && p.pending;
   const cov = $('#popCover');
@@ -602,7 +697,64 @@ function updatePop() {
   gal.textContent = `Photos ${ph.length} ›`; gal.classList.toggle('hidden', !ph.length);
   $('#popEdit').classList.toggle('hidden', !!ph.length);
 }
-function closePop() { selected = null; pop.classList.add('hidden'); dirty = true; }
+function closePop() { selected = null; addOpen = false; pop.classList.add('hidden'); dirty = true; }
+
+// ----- cities inside a state/country pill: list, per-city toggle/remove, inline multi-add -----
+let addOpen = false, addAct = 0, addMatches = [], lastAdded = null;
+const popRegion = p => !p ? null : p.type === 'region' ? p.f : regionOfCity(p.c);
+function renderPopCities() {
+  const f = popRegion(selected), box = $('#popCities');
+  const cs = f ? citiesIn(f).sort((a, b) => a.name.localeCompare(b.name)) : [];
+  box.classList.toggle('hidden', !cs.length);
+  const keep = box.scrollTop;
+  box.innerHTML = cs.map(c => {
+    const n = (photos.get(c.key) || []).length, sel = selected.type === 'city' && selected.key === c.key;
+    return `<div class="cchip${sel ? ' sel' : ''}${c.key === lastAdded ? ' new' : ''}" data-k="${esc(c.key)}"><i class="dot ${c.status[0]}"></i><span class="cn">${esc(c.name)}</span>`
+      + `<span class="cseg ed"><button data-cs="visited" class="${c.status === 'visited' ? 'on' : ''}" title="Visited" aria-label="Mark ${esc(c.name)} visited"><i class="dot v"></i></button><button data-cs="upcoming" class="${c.status === 'upcoming' ? 'on' : ''}" title="Upcoming" aria-label="Mark ${esc(c.name)} upcoming"><i class="dot u"></i></button></span>`
+      + (editing || n ? `<button class="cph" data-cph title="Photos">▣${n ? ' ' + n : ''}</button>` : '')
+      + `<button class="cx ed" data-cx title="Remove ${esc(c.name)}" aria-label="Remove ${esc(c.name)}">✕</button></div>`;
+  }).join('');
+  box.scrollTop = keep;
+  const fresh = box.querySelector('.cchip.new'); if (fresh) { fresh.scrollIntoView({ block: 'nearest' }); lastAdded = null; }
+  pop.classList.toggle('tall', !!cs.length || addOpen);
+}
+function renderPopAdd() {
+  const on = addOpen && editing && !!popRegion(selected);
+  $('#popAdd').classList.toggle('hidden', !on);
+  pop.classList.toggle('adding', on);
+  if (on) { $('#popQ').placeholder = `Add a city in ${popRegion(selected).name}…`; renderPopResults(); }
+  pop.classList.toggle('tall', on || !$('#popCities').classList.contains('hidden'));
+}
+function renderPopResults() {
+  const f = popRegion(selected), el = $('#popRes'); if (!f) return;
+  const s = norm($('#popQ').value.trim());
+  addMatches = cityMatches(s, 60, f).filter(c => !cities.has(c.key)).slice(0, 30);
+  addAct = Math.min(addAct, Math.max(0, addMatches.length - 1));
+  if (!cityData) el.innerHTML = '<div class="empty">Loading cities…</div>';
+  else if (!addMatches.length) el.innerHTML = `<div class="empty">${s ? 'No match' : 'No more cities in the list'}</div>`;
+  else el.innerHTML = addMatches.map((c, i) => `<button data-i="${i}" class="${i === addAct ? 'act' : ''}"><span>${esc(c.name)}</span><em>${esc(f.kind === 'country' ? c.region : '')}</em><b>＋</b></button>`).join('');
+}
+function openAdd() {
+  if (!editing) setEditing(true);
+  addOpen = true; addAct = 0; $('#popQ').value = '';
+  loadCities().then(() => { if (addOpen) renderPopResults(); });
+  updatePop(); positionPop(); $('#popQ').focus({ preventScroll: true });
+}
+function closeAdd() { addOpen = false; updatePop(); }
+function addCityAt(i) {
+  const c = addMatches[i], f = popRegion(selected); if (!c || !f) return;
+  lastAdded = c.key;
+  setStatus(cityPlace(c), status.get(f.id) || 'visited');   // new cities follow the region's status; toggle on the chip
+  $('#popQ').value = ''; addAct = 0; renderPopResults(); $('#popQ').focus({ preventScroll: true });
+}
+$('#popQ').addEventListener('input', () => { addAct = 0; renderPopResults(); });
+$('#popQ').addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!addMatches.length) return; addAct = (addAct + (e.key === 'ArrowDown' ? 1 : -1) + addMatches.length) % addMatches.length; renderPopResults(); $('#popRes .act')?.scrollIntoView({ block: 'nearest' }); }
+  else if (e.key === 'Enter') { e.preventDefault(); addCityAt(addAct); }
+  else if (e.key === 'Escape') { e.stopPropagation(); closeAdd(); }
+});
+$('#popRes').addEventListener('click', e => { const b = e.target.closest('button[data-i]'); if (b) addCityAt(+b.dataset.i); });
+$('#popDone').addEventListener('click', closeAdd);
 function positionPop() {
   if (!selected || !selected.anchor) return;
   const vis = onFront(selected.anchor, 0.03);
@@ -611,11 +763,21 @@ function positionPop() {
   const w = pop.offsetWidth || 300;
   pop.style.left = Math.max(w / 2 + 8, Math.min(W - w / 2 - 8, x)) + 'px';
   pop.style.top = Math.max(pop.offsetHeight + 26, y - (selected.type === 'city' ? 6 : 0)) + 'px';
+  if (isPhone() && addOpen) { pop.style.left = W / 2 + 'px'; pop.style.top = (pop.offsetHeight + 86) + 'px'; pop.style.visibility = 'visible'; }
 }
 pop.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || !selected) return;
+  const chip = b.closest('.cchip');
+  if (chip) {
+    const c = cities.get(chip.dataset.k); if (!c) return;
+    if (b.dataset.cs) return setStatus(cityPlace(c), b.dataset.cs);
+    if (b.hasAttribute('data-cx')) return removeCity(c.key, selected.type === 'city' && selected.key === c.key ? selected : null);
+    if (b.hasAttribute('data-cph')) return editing ? openPhotos(cityPlace(c)) : openLightbox(cityPlace(c), 0);
+    return;
+  }
+  if (b.id === 'popDone' || b.closest('#popAdd')) return;
   if (b.id === 'popEdit') return setEditing(true);
-  if (b.id === 'popCity') return openSearch(selected.f);
+  if (b.id === 'popCity') return addOpen ? closeAdd() : openAdd();
   if (b.id === 'popPhotos') return openPhotos(selected);
   if (b.id === 'popGallery') return openLightbox(selected, 0);
   if (b.dataset.set) setStatus(selected, b.dataset.set);
@@ -632,7 +794,7 @@ function setEditing(on) {
 }
 function updateHint() {
   const touch = matchMedia('(pointer:coarse)').matches;
-  hint.textContent = editing ? 'Editing · tap a country or state, or search to add a city'
+  hint.textContent = editing ? 'Editing · tap a country or state (＋ City adds as many cities as you like), or search'
     : (status.size || cities.size) ? (touch ? 'Drag to spin · pinch to zoom · tap a place' : 'Drag to spin · scroll to zoom · click a place')
     : 'Turn on Edit, then tap the places you’ve been';
 }
@@ -668,23 +830,25 @@ function refresh() {
   updateHint(); dirty = true;
 }
 function renderLists() {
-  const cityBtn = c => `<button class="city" data-city="${esc(c.key)}"><i class="dot ${c.status[0]}"></i>${esc(c.name)}</button>`;
+  const cityBtn = (c, withRegion) => `<button class="city" data-city="${esc(c.key)}"><i class="dot ${c.status[0]}"></i>${esc(c.name)}${withRegion ? `<em>${esc(c.region || c.country)}</em>` : ''}</button>`;
+  const byName = (a, b) => a.name.localeCompare(b.name);
   const placed = new Set();
   const sec = (title, st) => {
-    const regs = [...status].filter(([, s]) => s === st).map(([id]) => byId.get(id)).sort((a, b) => a.name.localeCompare(b.name));
+    const regs = [...status].filter(([, s]) => s === st).map(([id]) => byId.get(id)).sort(byName);
     const block = kind => regs.filter(f => f.kind === kind).map(f => {
-      const cs = citiesIn(f).sort((a, b) => a.name.localeCompare(b.name)); cs.forEach(c => placed.add(c.key));
-      return `<button data-id="${esc(f.id)}"><i class="dot ${st[0]}"></i>${esc(f.name)}${photos.get(regionKey(f)) ? ' <em style="font-style:normal;color:var(--muted);font-size:11px">▣</em>' : ''}</button>${cs.map(cityBtn).join('')}`;
+      // only this section's cities appear under their region; a city with the other status is listed in its own section
+      const cs = citiesIn(f).filter(c => c.status === st).sort(byName); cs.forEach(c => placed.add(c.key));
+      return `<button data-id="${esc(f.id)}"><i class="dot ${st[0]}"></i>${esc(f.name)}${photos.get(regionKey(f)) ? ' <em style="font-style:normal;color:var(--muted);font-size:11px">▣</em>' : ''}</button>${cs.map(c => cityBtn(c)).join('')}`;
     }).join('');
     const c1 = block('country'), c2 = block('state');
     return { st, title, n: regs.length, html: (c1 ? `<h5>Countries</h5>${c1}` : '') + (c2 ? `<h5>US states</h5>${c2}` : '') };
   };
   const secs = [sec('Visited', 'visited'), sec('Upcoming', 'upcoming')];
   $('#lists').innerHTML = secs.map(s => {
-    const orphans = [...cities.values()].filter(c => c.status === s.st && !placed.has(c.key));
-    const html = s.html + (orphans.length ? `<h5>Other cities</h5>${orphans.map(cityBtn).join('')}` : '');
-    const n = s.n + [...cities.values()].filter(c => c.status === s.st).length;
-    return `<div><h4><span>${s.title}</span><span>${n}</span></h4>${html || '<div class="none">Nothing yet</div>'}</div>`;
+    const all = [...cities.values()].filter(c => c.status === s.st);
+    const orphans = all.filter(c => !placed.has(c.key)).sort((a, b) => (a.region + a.name).localeCompare(b.region + b.name));
+    const html = s.html + (orphans.length ? `<h5>${s.html ? 'Other cities' : 'Cities'}</h5>${orphans.map(c => cityBtn(c, true)).join('')}` : '');
+    return `<div><h4><span>${s.title}</span><span>${s.n + all.length}</span></h4>${html || '<div class="none">Nothing yet</div>'}</div>`;
   }).join('');
 }
 $('#lists').addEventListener('click', e => {
@@ -719,12 +883,12 @@ function openSearch(scopeF = null) {
   renderResults(); q.focus();
   loadCities().then(() => { if (!search.classList.contains('hidden')) renderResults(); });
 }
-function cityMatches(s, limit) {
+function cityMatches(s, limit, scopeF = scope) {
   if (!cityData) return [];
   const out = [], d = cityData.d;
-  const sc = scope ? (scope.kind === 'state' ? { c: 'United States', a: scope.name } : { c: scope.name }) : null;
+  const sc = scopeF ? (scopeF.kind === 'state' ? { c: 'United States', a: scopeF.name } : { c: scopeF.name }) : null;
   const ci = sc ? cityData.c.indexOf(sc.c) : -1;
-  for (let i = 0; i < d.length && out.length < limit * 4; i++) {
+  for (let i = 0; i < d.length; i++) {
     const r = d[i];
     if (sc && (r[2] !== ci || (sc.a && cityData.a[r[1]] !== sc.a))) continue;
     if (s && !cityData.n[i].startsWith(s) && !(s.length > 2 && cityData.n[i].includes(s))) continue;
@@ -887,7 +1051,7 @@ $('#copy').addEventListener('click', async () => {
 });
 $('#discard').addEventListener('click', async () => {
   if (!confirm('Discard edits and photos saved in this browser and go back to the published places.json?')) return;
-  clearTimeout(syncTimer); localStorage.removeItem(STORE_KEY); await applyPlaces(published); gcPhotos(); modal.classList.add('hidden'); closePop(); setSync(token ? 'saved' : 'local'); toast('Back to the saved places');
+  clearTimeout(syncTimer); localStorage.removeItem(STORE_KEY); pendingMeta = {}; await applyPlaces(published); gcPhotos(); modal.classList.add('hidden'); closePop(); setSync(token ? 'saved' : 'local'); toast('Back to the saved places');
 });
 
 let toastT;
@@ -914,6 +1078,31 @@ $('#scrub').addEventListener('input', e => { timeOffset = +e.target.value; updat
 $('#nowBtn').addEventListener('click', () => { timeOffset = 0; $('#scrub').value = 0; updateSky(); dirty = true; $('#clock').classList.remove('open'); });
 setInterval(() => { updateSky(); dirty = true; }, 30000);
 
+// ---------- "changes only on this device" prompt ----------
+function pendingLines() {
+  const lab = (cat, k) => cat === 'regions' ? k.replace(/^(state|country):/, '') : cat === 'cs' ? k.replace(/^city:/, '') : 'Photos · ' + k.replace(/^(state|country):/, '');
+  const what = (cat, e) => e.v === null ? 'removed' : cat === 'regions' ? e.v : cat === 'cs' ? e.v.status : `${e.v.length} photo${e.v.length === 1 ? '' : 's'}`;
+  const p = readLocal()?.pending || {}, out = [];
+  for (const c of PCATS) for (const [k, e] of Object.entries(p[c] || {})) out.push({ t: e.t, s: `${lab(c, k)} → ${what(c, e)}` });
+  return out.sort((x, y) => y.t - x.t);
+}
+function askPending(why) {
+  const lines = pendingLines(), m = $('#pendModal');
+  $('#pendTitle').textContent = why === 'connect' ? 'Merge changes made before connecting?' : 'Changes only on this device';
+  $('#pendText').textContent = (why === 'connect'
+    ? `This device has ${lines.length} change${lines.length === 1 ? '' : 's'} that aren’t on GitHub yet. Merge them into your saved places, or discard them and use what’s on GitHub?`
+    : `This device has ${lines.length} change${lines.length === 1 ? '' : 's'} that were never saved to GitHub, so they’re layered on top of your saved places. Keep them, or discard them and show exactly what’s on GitHub?`);
+  $('#pendList').innerHTML = lines.slice(0, 8).map(l => `<li>${esc(l.s)} <em>${new Date(l.t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</em></li>`).join('') + (lines.length > 8 ? `<li><em>+ ${lines.length - 8} more</em></li>` : '');
+  $('#pendKeep').textContent = why === 'connect' ? 'Merge' : 'Keep for now';
+  $('#pendDiscard').textContent = 'Discard local changes';
+  m.classList.remove('hidden');
+  return new Promise(res => {
+    const done = keep => { m.classList.add('hidden'); $('#pendKeep').onclick = $('#pendDiscard').onclick = null; if (why === 'load') { if (keep) localStorage.setItem(SNOOZE_KEY, String(Date.now() + 24 * 3600e3)); else discardLocal(); } res(keep); };
+    $('#pendKeep').onclick = () => done(true); $('#pendDiscard').onclick = () => done(false);
+  });
+}
+async function discardLocal() { clearTimeout(syncTimer); localStorage.removeItem(STORE_KEY); pendingMeta = {}; await applyPlaces(published); gcPhotos(); closePop(); setSync(token ? 'saved' : 'local'); refresh(); toast('Showing what’s on GitHub'); }
+
 // ---------- connect GitHub dialog ----------
 const ghModal = $('#ghModal');
 function openGh() {
@@ -927,28 +1116,41 @@ $('#ghOpen').addEventListener('click', () => { modal.classList.add('hidden'); op
 $('#ghClose').addEventListener('click', () => ghModal.classList.add('hidden'));
 $('#ghClose2').addEventListener('click', () => ghModal.classList.add('hidden'));
 ghModal.addEventListener('click', e => { if (e.target === ghModal) ghModal.classList.add('hidden'); });
+const ghDiag = err => `GitHub said: ${err.status} ${err.msg || err.message}`;
 $('#ghForm').addEventListener('submit', async e => {
   e.preventDefault();
-  const t = $('#ghToken').value.trim(), msg = $('#ghMsg'), btn = $('#ghConnect');
-  if (!/^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$/.test(t)) { msg.textContent = 'That doesn’t look like a GitHub token (it should start with github_pat_).'; return; }
+  const raw = $('#ghToken').value, t = cleanToken(raw), msg = $('#ghMsg'), btn = $('#ghConnect');
+  if (!t) { msg.textContent = raw.trim() ? 'I can’t find a token in that. It should start with github_pat_ — copy the whole thing from GitHub.' : 'Paste your token first.'; return; }
   btn.disabled = true; msg.textContent = 'Checking…';
+  let step = 'read the repo', scheme = 'Bearer';
   try {
-    const repo = await gh(API(''), {}, t);
-    if (repo.permissions && repo.permissions.push === false) throw Object.assign(new Error('no push'), { status: 403 });
-    // prove Contents: write by creating a tiny unattached blob (harmless; never referenced)
-    await gh(API('/git/blobs'), { method: 'POST', body: JSON.stringify({ content: 'travel-globe token check', encoding: 'utf-8' }) }, t);
-    token = t; localStorage.setItem(TOKEN_KEY, JSON.stringify({ token: t, connectedAt: new Date().toISOString() }));
+    // 1. can the token see the repo at all? (retry once with the legacy "token" scheme if Bearer is refused)
+    try { await gh(API(''), {}, t, scheme); }
+    catch (err) { if (err.status !== 401) throw err; scheme = 'token'; await gh(API(''), {}, t, scheme); }
+    // 2. prove Contents: write without leaving anything behind: re-point main at the commit it is already on
+    step = 'read the branch';
+    const head = (await gh(API(`/git/ref/heads/${GH.branch}`), {}, t, scheme)).object.sha;
+    step = 'write check (Contents: write)';
+    try { await gh(API(`/git/refs/heads/${GH.branch}`), { method: 'PATCH', body: JSON.stringify({ sha: head, force: false }) }, t, scheme); }
+    catch (err) { if (err.status !== 422) throw err; /* 422 = authorised, but the branch had just moved: fine */ }
+    const hadLocal = countPending(readLocal()?.pending) > 0;
+    token = t; authScheme = scheme;
+    localStorage.setItem(TOKEN_KEY, JSON.stringify({ token: t, scheme, connectedAt: new Date().toISOString() }));
     $('#ghToken').value = ''; ghModal.classList.add('hidden'); toast('Connected · edits now save to GitHub');
-    const fresh = canon(normalize(await fetchRemote()));
+    const fresh = canon(normalize((await fetchRemote()) || {}));
     const ours = canon(normalize(serialize(true), true));
-    await applyPlaces(merge3(published, ours, fresh)); published = fresh; save(); refresh();
+    if (hadLocal && !(await askPending('connect'))) { await applyPlaces(fresh); published = fresh; save(); gcPhotos(); refresh(); }   // discarded
+    else { await applyPlaces(merge3(published, ours, fresh)); published = fresh; save(); refresh(); }
+    remoteOk = true;
     if (isDirty()) { setSync('pending'); scheduleSync(800); } else { savedAt = Date.now(); setSync('saved'); }
   } catch (err) {
-    msg.textContent = err.offline ? 'Couldn’t reach GitHub. Check your connection.'
-      : err.status === 401 ? 'GitHub rejected that token (expired or mistyped).'
-      : err.status === 404 ? 'This token can’t see rohinlengade/travel-globe. Add the repo under “Repository access”.'
-      : err.status === 403 ? 'The token needs Contents: Read and write on travel-globe.'
-      : 'Couldn’t verify the token (' + err.message + ').';
+    const why = err.offline ? 'Couldn’t reach GitHub. Check your connection.'
+      : err.status === 401 ? 'GitHub rejected that token (expired, revoked, or copied incompletely).'
+      : err.status === 404 ? 'This token can’t see rohinlengade/travel-globe. On the token page, set Repository access → Only select repositories → travel-globe.'
+      : err.status === 403 && step.startsWith('write') ? 'The token can see the repo but can’t write to it. On the token page: Repository access must be “Only select repositories → travel-globe” (not “Public repositories”), and Repository permissions → Contents must be “Read and write”.'
+      : err.status === 403 ? 'GitHub refused the token (403). Check it hasn’t expired and that its Resource owner is rohinlengade.'
+      : 'Couldn’t verify the token.';
+    msg.textContent = why + (err.offline ? '' : `\n[${step}] ${ghDiag(err)}`);
   } finally { btn.disabled = false; }
 });
 $('#ghDisconnect').addEventListener('click', () => {

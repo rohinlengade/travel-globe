@@ -43,14 +43,21 @@
 <div class="tooltip glass hidden" id="tooltip"></div>
 
 <div class="popover hidden" id="pop" role="dialog">
-  <img class="cover hidden" id="popCover" alt=""><span class="t" id="popName"></span>
-  <button class="o" data-set="visited"><i class="dot v"></i>Visited</button>
-  <button class="o" data-set="upcoming"><i class="dot u"></i>Upcoming</button>
-  <button class="o" data-set="clear" id="popClear">Clear</button>
-  <button class="o ed" id="popCity" title="Add a city here">＋ City</button>
-  <button class="o ed" id="popPhotos" title="Photos">▣ Photos</button>
-  <button class="o vw" id="popGallery"></button>
-  <button class="o vw edit-cta" id="popEdit">✎ Edit</button>
+  <div class="prow">
+    <img class="cover hidden" id="popCover" alt=""><span class="t" id="popName"></span>
+    <button class="o" data-set="visited"><i class="dot v"></i>Visited</button>
+    <button class="o" data-set="upcoming"><i class="dot u"></i>Upcoming</button>
+    <button class="o" data-set="clear" id="popClear">Clear</button>
+    <button class="o ed" id="popCity" title="Add cities here">＋ City</button>
+    <button class="o ed" id="popPhotos" title="Photos">▣ Photos</button>
+    <button class="o vw" id="popGallery"></button>
+    <button class="o vw edit-cta" id="popEdit">✎ Edit</button>
+  </div>
+  <div class="pcities hidden" id="popCities"></div>
+  <div class="padd hidden" id="popAdd">
+    <div class="padd-row"><input id="popQ" type="search" placeholder="Add a city…" autocomplete="off" spellcheck="false"><button class="o done" id="popDone">Done</button></div>
+    <div class="presults" id="popRes"></div>
+  </div>
 </div>
 
 <div class="lists glass hidden" id="lists"></div>
@@ -103,11 +110,12 @@
     <form id="ghForm" autocomplete="off">
       <p>Connect once per device. Every change then saves automatically to <code>rohinlengade/travel-globe</code>, so it shows up everywhere.</p>
       <ol class="steps">
-        <li><a href="https://github.com/settings/personal-access-tokens/new?name=Travel%20Globe%20autosave&description=Lets%20rohinlengade.github.io%2Ftravel-globe%20save%20edits%20to%20the%20travel-globe%20repo&expires_in=366&contents=write" target="_blank" rel="noopener">Create a fine-grained token ↗</a> (name, expiry and <b>Contents: Read and write</b> are pre-filled).</li>
-        <li>Under <b>Repository access</b> choose <b>Only select repositories</b> → <b>travel-globe</b>, then <b>Generate token</b>.</li>
-        <li>Copy the token (starts with <code>github_pat_</code>) and paste it below.</li>
+        <li><a href="https://github.com/settings/personal-access-tokens/new?name=Travel%20Globe%20autosave&description=Lets%20rohinlengade.github.io%2Ftravel-globe%20save%20edits%20to%20the%20travel-globe%20repo&expires_in=366&contents=write" target="_blank" rel="noopener">Open GitHub’s new-token page ↗</a>. It pre-fills the name, expiry and Contents permission, but <b>not</b> the repository.</li>
+        <li>Under <b>Repository access</b> pick <b>Only select repositories</b> → <b>travel-globe</b>. (The default, “Public repositories”, is read-only and won’t work.)</li>
+        <li>Under <b>Permissions → Repository permissions</b>, check <b>Contents</b> says <b>Read and write</b> (set it if not), then <b>Generate token</b>.</li>
+        <li>Copy the whole token (<code>github_pat_…</code>) and paste it below.</li>
       </ol>
-      <input id="ghToken" type="password" placeholder="github_pat_…" spellcheck="false" autocomplete="off">
+      <input id="ghToken" type="password" placeholder="github_pat_…" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off">
       <p class="fine">The token is stored only in this browser (localStorage) and is sent only to api.github.com.</p>
       <div class="row"><span id="ghMsg" class="msg grow"></span><button type="button" class="btn ghost" id="ghClose">Cancel</button><button class="btn primary" id="ghConnect">Connect</button></div>
     </form>
@@ -116,6 +124,14 @@
       <p>Connected. Changes on this device save to <code>rohinlengade/travel-globe</code> a few seconds after your last edit. The token stays in this browser only.</p>
       <div class="row"><span class="grow"></span><button class="btn ghost" id="ghDisconnect">Disconnect</button><button class="btn primary" id="ghClose2">Done</button></div>
     </div>
+  </div>
+</div>
+<div class="modal hidden" id="pendModal">
+  <div class="sheet glass">
+    <h3 id="pendTitle"></h3>
+    <p id="pendText"></p>
+    <ul class="pendlist" id="pendList"></ul>
+    <div class="row"><span class="grow"></span><button class="btn ghost" id="pendDiscard"></button><button class="btn primary" id="pendKeep"></button></div>
   </div>
 </div>
 <div class="toast hidden" id="toast"></div>

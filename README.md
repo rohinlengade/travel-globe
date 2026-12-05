@@ -20,18 +20,20 @@ Edits save to this repo **automatically** once a device is connected to GitHub. 
 
 ### One-time setup per device (about a minute)
 
-1. Open [this pre-filled token link](https://github.com/settings/personal-access-tokens/new?name=Travel%20Globe%20autosave&description=Lets%20rohinlengade.github.io%2Ftravel-globe%20save%20edits%20to%20the%20travel-globe%20repo&expires_in=366&contents=write). It fills in the name, a 366-day expiry and **Repository permissions → Contents: Read and write** (Metadata: Read is added automatically).
-2. Under **Repository access** pick **Only select repositories → `rohinlengade/travel-globe`**, then click **Generate token** and copy it (`github_pat_…`).
-3. On the site click **Edit**, then the **Not connected** chip (or **Export → GitHub sync…**), paste the token and click **Connect**.
+1. Open [GitHub's new-token page](https://github.com/settings/personal-access-tokens/new?name=Travel%20Globe%20autosave&description=Lets%20rohinlengade.github.io%2Ftravel-globe%20save%20edits%20to%20the%20travel-globe%20repo&expires_in=366&contents=write). The link pre-fills the name, a 366-day expiry and the **Contents** permission. GitHub's links can't pre-select a repository, so you must do step 2 yourself.
+2. **Repository access → Only select repositories → `rohinlengade/travel-globe`.** The default, "Public repositories (read-only)", cannot write and is the usual reason Connect fails with 403.
+3. **Permissions → Repository permissions → Contents → Read and write.** Check it still says that after step 2 (the page can reset it). Metadata: Read-only is added automatically. Click **Generate token** and copy the whole `github_pat_…` string.
+4. On the site click **Edit**, then the **Not connected** chip (or **Export → GitHub sync…**), paste the token and click **Connect**.
 
-The site checks the token: it must be able to read the repo and write contents. The token is stored only in that browser's localStorage and is only ever sent to `api.github.com`. It is never committed or logged. **Disconnect** in the same dialog removes it. You can use one token on several devices, or make one per device. You can revoke it any time on GitHub under *Settings → Developer settings → Fine-grained tokens*.
+Connect checks the token without writing anything: it reads the repo and branch, then re-points `main` at the commit it is already on, which GitHub only allows with *Contents: write*. If that fails, the dialog shows GitHub's own status and message (never the token) plus what to fix. Whitespace, line breaks, quotes and a leading `Bearer ` are stripped from what you paste. The token is stored only in that browser's localStorage and only ever sent to `api.github.com`. It is never committed or logged. **Disconnect** removes it. You can use one token on several devices, or make one per device, and revoke it on GitHub under *Settings → Developer settings → Fine-grained tokens*.
 
 ### How autosave works
 
 - Every change saves on its own: place status, cities, photos added, removed or reordered, captions and the cover. About 3.5 s after your last edit, the site makes **one commit** (`Update places (n changes)`) with `places.json` and any added or removed files under `photos/`, using the GitHub Git Data API (blobs → tree → commit → ref).
 - Status chip: *Saving…* → *Saved*. *Offline · will retry* means it's waiting on the network or a rate limit, with backoff and a retry when you come back online. *Not connected · saved on this device* means you haven't connected yet. If you close the tab with unsaved changes, the browser warns you.
 - Two devices: if the repo changed since you opened the page (say, another device saved), the site fetches the latest copy and merges per place. Your edits win only for the places you changed. Then it retries the commit.
-- On open, a connected device reads `places.json` straight from the GitHub API, so it sees the latest even before GitHub Pages rebuilds. Visitors get the Pages copy (cache-busted). Newly saved photos fall back to `raw.githubusercontent.com` until Pages catches up.
+- **Every device shows the latest saved data.** On open, when you switch back to the tab, and every couple of minutes, the site reads `places.json` straight from GitHub: the API with the token if connected, otherwise `raw.githubusercontent.com` with a unique URL, then the unauthenticated API. The GitHub Pages copy is only the last resort for a first visit, because Pages builds can lag by minutes or fail after rapid commits. If GitHub can't be reached, the last copy read from it is shown and the chip says Offline. Newly saved photos fall back to `raw.githubusercontent.com` until Pages catches up.
+- This device's own edits are kept as a small queue of *pending changes*, each with its time. They are layered on top of the latest repo data and are dropped once the repo has them. Unconnected devices, or devices with changes older than about 30 minutes, ask whether to keep or discard them. Connecting asks whether to merge changes made before you connected.
 - Visitors without a token can look but not save: anything they click stays in their own browser.
 - Because the site commits to `main`, run `git pull` in your local clone before editing files by hand.
 
@@ -48,7 +50,7 @@ git add -A && git commit -m "Update places" && git push
 ### Places, cities and photos on the site
 
 - Turn on **Edit**, click a country or US state (or use **Search**) and pick *Visited*, *Upcoming* or *Clear*.
-- **Cities (optional):** search for a city by name, or use **＋ City** on a state or country to search inside it. Marking a city also marks its state (US) or country if that region is unmarked. Visited outranks Upcoming, and a region is never downgraded.
+- **Cities (optional):** search for a city by name, or use **＋ City** on a state or country. It opens a search inside that region that stays open, so you can add several cities in a row. Each city appears as a chip in the pill with its own Visited/Upcoming toggle, a photos button and a ✕. **Done** (or Esc) closes the search. The pill always lists every city in the region (it scrolls if there are many). Marking a city also marks its state (US) or country if that region is unmarked. Visited outranks Upcoming, and a region is never downgraded.
 - **Photos (optional):** **▣ Photos** takes up to 5 images per place. They're resized in the browser to 1600px JPEGs. You can add captions, reorder them, and use ★ to set the cover. In view mode, **Photos ›** opens the gallery.
 
 ### places.json format
