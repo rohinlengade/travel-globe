@@ -126,6 +126,14 @@
       "status": "visited"
     },
     {
+      "name": "Harrisburg",
+      "region": "Pennsylvania",
+      "country": "United States",
+      "lat": 40.274,
+      "lon": -76.884,
+      "status": "visited"
+    },
+    {
       "name": "Knoxville",
       "region": "Tennessee",
       "country": "United States",
