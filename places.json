@@ -46,6 +46,14 @@
       "status": "visited"
     },
     {
+      "name": "Monterey",
+      "region": "California",
+      "country": "United States",
+      "lat": 36.6,
+      "lon": -121.895,
+      "status": "visited"
+    },
+    {
       "name": "San Diego",
       "region": "California",
       "country": "United States",
