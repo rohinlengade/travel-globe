@@ -4,6 +4,7 @@
     "us_states": [
       "Arizona",
       "California",
+      "Illinois",
       "Michigan",
       "Nevada",
       "North Carolina",
@@ -18,9 +19,7 @@
   },
   "upcoming": {
     "countries": [],
-    "us_states": [
-      "Illinois"
-    ]
+    "us_states": []
   },
   "cities": [],
   "photos": {}
