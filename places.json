@@ -134,6 +134,22 @@
       "status": "visited"
     },
     {
+      "name": "Minneapolis",
+      "region": "Minnesota",
+      "country": "United States",
+      "lat": 44.98,
+      "lon": -93.264,
+      "status": "visited"
+    },
+    {
+      "name": "Saint Paul",
+      "region": "Minnesota",
+      "country": "United States",
+      "lat": 44.944,
+      "lon": -93.093,
+      "status": "visited"
+    },
+    {
       "name": "Kansas City",
       "region": "Missouri",
       "country": "United States",
