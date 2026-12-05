@@ -102,6 +102,30 @@
       "status": "visited"
     },
     {
+      "name": "Dallas",
+      "region": "Texas",
+      "country": "United States",
+      "lat": 32.783,
+      "lon": -96.807,
+      "status": "visited"
+    },
+    {
+      "name": "Fort Worth",
+      "region": "Texas",
+      "country": "United States",
+      "lat": 32.725,
+      "lon": -97.321,
+      "status": "visited"
+    },
+    {
+      "name": "Houston",
+      "region": "Texas",
+      "country": "United States",
+      "lat": 29.763,
+      "lon": -95.363,
+      "status": "visited"
+    },
+    {
       "name": "Saint George",
       "region": "Utah",
       "country": "United States",
