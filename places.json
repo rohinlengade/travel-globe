@@ -94,6 +94,14 @@
       "status": "visited"
     },
     {
+      "name": "Indianapolis",
+      "region": "Indiana",
+      "country": "United States",
+      "lat": 39.768,
+      "lon": -86.158,
+      "status": "visited"
+    },
+    {
       "name": "Kansas City",
       "region": "Kansas",
       "country": "United States",
