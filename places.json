@@ -37,6 +37,20 @@
   },
   "cities": [],
   "photos": {
+    "country:United Kingdom": [
+      {
+        "src": "photos/country-united-kingdom/zrf29gdcj556.jpg",
+        "caption": ""
+      },
+      {
+        "src": "photos/country-united-kingdom/kx5996z8j589.jpg",
+        "caption": ""
+      },
+      {
+        "src": "photos/country-united-kingdom/lyc2bor1j5bm.jpg",
+        "caption": ""
+      }
+    ],
     "state:Arizona": [
       {
         "src": "photos/state-arizona/yczw1lyqhd25.jpg",
