@@ -94,6 +94,14 @@
       "status": "visited"
     },
     {
+      "name": "Kansas City",
+      "region": "Kansas",
+      "country": "United States",
+      "lat": 39.114,
+      "lon": -94.627,
+      "status": "visited"
+    },
+    {
       "name": "Las Vegas",
       "region": "Nevada",
       "country": "United States",
