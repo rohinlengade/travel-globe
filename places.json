@@ -38,6 +38,86 @@
   },
   "cities": [
     {
+      "name": "Belagavi",
+      "region": "Karnataka",
+      "country": "India",
+      "lat": 15.852,
+      "lon": 74.504,
+      "status": "visited"
+    },
+    {
+      "name": "Kolhāpur",
+      "region": "Maharashtra",
+      "country": "India",
+      "lat": 16.696,
+      "lon": 74.232,
+      "status": "visited"
+    },
+    {
+      "name": "Tokyo",
+      "region": "Tokyo",
+      "country": "Japan",
+      "lat": 35.69,
+      "lon": 139.692,
+      "status": "visited"
+    },
+    {
+      "name": "Singapore",
+      "region": "",
+      "country": "Singapore",
+      "lat": 1.29,
+      "lon": 103.85,
+      "status": "visited"
+    },
+    {
+      "name": "Abu Dhabi",
+      "region": "Abu Dhabi",
+      "country": "United Arab Emirates",
+      "lat": 24.451,
+      "lon": 54.397,
+      "status": "visited"
+    },
+    {
+      "name": "Dubai",
+      "region": "Dubai",
+      "country": "United Arab Emirates",
+      "lat": 25.077,
+      "lon": 55.309,
+      "status": "visited"
+    },
+    {
+      "name": "Haydock",
+      "region": "England",
+      "country": "United Kingdom",
+      "lat": 53.467,
+      "lon": -2.682,
+      "status": "visited"
+    },
+    {
+      "name": "London",
+      "region": "England",
+      "country": "United Kingdom",
+      "lat": 51.509,
+      "lon": -0.126,
+      "status": "visited"
+    },
+    {
+      "name": "Glasgow",
+      "region": "Scotland",
+      "country": "United Kingdom",
+      "lat": 55.865,
+      "lon": -4.258,
+      "status": "visited"
+    },
+    {
+      "name": "Anchorage",
+      "region": "Alaska",
+      "country": "United States",
+      "lat": 61.218,
+      "lon": -149.9,
+      "status": "upcoming"
+    },
+    {
       "name": "Flagstaff",
       "region": "Arizona",
       "country": "United States",
