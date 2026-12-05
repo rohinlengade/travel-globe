@@ -118,6 +118,14 @@
       "status": "visited"
     },
     {
+      "name": "Charlotte",
+      "region": "North Carolina",
+      "country": "United States",
+      "lat": 35.227,
+      "lon": -80.843,
+      "status": "visited"
+    },
+    {
       "name": "Knoxville",
       "region": "Tennessee",
       "country": "United States",
