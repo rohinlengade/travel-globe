@@ -126,6 +126,30 @@
       "status": "visited"
     },
     {
+      "name": "Cincinnati",
+      "region": "Ohio",
+      "country": "United States",
+      "lat": 39.127,
+      "lon": -84.514,
+      "status": "visited"
+    },
+    {
+      "name": "Cleveland",
+      "region": "Ohio",
+      "country": "United States",
+      "lat": 41.499,
+      "lon": -81.695,
+      "status": "visited"
+    },
+    {
+      "name": "Columbus",
+      "region": "Ohio",
+      "country": "United States",
+      "lat": 39.961,
+      "lon": -82.999,
+      "status": "visited"
+    },
+    {
       "name": "Harrisburg",
       "region": "Pennsylvania",
       "country": "United States",
