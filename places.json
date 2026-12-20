@@ -15,6 +15,7 @@
       "Illinois",
       "Indiana",
       "Kansas",
+      "Kentucky",
       "Maryland",
       "Michigan",
       "Minnesota",
@@ -34,8 +35,7 @@
   "upcoming": {
     "countries": [],
     "us_states": [
-      "Alaska",
-      "Kentucky"
+      "Alaska"
     ]
   },
   "cities": [
