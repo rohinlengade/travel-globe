@@ -8,6 +8,7 @@
       "United Kingdom"
     ],
     "us_states": [
+      "Alaska",
       "Arizona",
       "California",
       "District of Columbia",
@@ -34,9 +35,7 @@
   },
   "upcoming": {
     "countries": [],
-    "us_states": [
-      "Alaska"
-    ]
+    "us_states": []
   },
   "cities": [
     {
